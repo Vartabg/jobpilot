@@ -13,6 +13,8 @@ from enum import StrEnum
 from types import MappingProxyType
 from typing import Any, TypeVar
 
+from jobpilot.engine.domain.facts import US_STATE_NAMES
+
 
 class Remote(StrEnum):
     """Which remote roles the user will take."""
@@ -47,6 +49,10 @@ class Targets:
     titles: tuple[str, ...] = ()
     skills: tuple[str, ...] = ()
     domain_experience: Mapping[str, int] = field(default_factory=dict)
+    demonstrated: tuple[str, ...] = ()
+    transferable: tuple[str, ...] = ()
+    goals: tuple[str, ...] = ()
+    review_terms: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -54,6 +60,7 @@ class LocationRules:
     home: tuple[str, ...] = ()
     remote: Remote = Remote.US
     relocate: bool = False
+    require_city_state: bool = False
 
 
 @dataclass(frozen=True)
@@ -81,6 +88,8 @@ class Rules:
 class FitSettings:
     engine: FitEngine = FitEngine.RULES
     model: str = ""
+    evidence_ranking: bool = False
+    application_events: str = ""
 
 
 @dataclass(frozen=True)
@@ -245,6 +254,10 @@ def parse_settings(data: Mapping[str, Any]) -> tuple[Settings, list[str]]:
         titles=targets_table.texts("titles"),
         skills=targets_table.texts("skills"),
         domain_experience=targets_table.counts("domain_experience"),
+        demonstrated=targets_table.texts("demonstrated"),
+        transferable=targets_table.texts("transferable"),
+        goals=targets_table.texts("goals"),
+        review_terms=targets_table.texts("review_terms"),
     )
 
     rules_table = table(root, "rules")
@@ -258,6 +271,7 @@ def parse_settings(data: Mapping[str, Any]) -> tuple[Settings, list[str]]:
             home=location.texts("home"),
             remote=location.choice("remote", Remote, Remote.US),
             relocate=location.flag("relocate", False),
+            require_city_state=location.flag("require_city_state", False),
         ),
         level=LevelRules(
             exclude_titles=level.texts("exclude_titles"),
@@ -275,7 +289,30 @@ def parse_settings(data: Mapping[str, Any]) -> tuple[Settings, list[str]]:
     fit = FitSettings(
         engine=fit_table.choice("engine", FitEngine, FitEngine.RULES),
         model=fit_table.text("model"),
+        evidence_ranking=fit_table.flag("evidence_ranking", False),
+        application_events=fit_table.text("application_events"),
     )
+    if fit.evidence_ranking and not targets.demonstrated:
+        problems.append("fit.evidence_ranking requires targets.demonstrated")
+    for groups in (
+        targets.demonstrated,
+        targets.transferable,
+        targets.goals,
+        targets.review_terms,
+    ):
+        if any(not term.strip() for group in groups for term in group.split("|")):
+            problems.append("Evidence groups must contain nonempty terms")
+    if rules.location.require_city_state:
+        if not rules.location.home:
+            problems.append(
+                "rules.location.require_city_state requires rules.location.home"
+            )
+        for home in rules.location.home:
+            city, _, state = home.rpartition(",")
+            if not city.strip() or state.strip().upper() not in US_STATE_NAMES:
+                problems.append(
+                    "Strict location rules require a city and state code in rules.location.home"
+                )
     if fit.engine is FitEngine.OLLAMA and not fit.model:
         problems.append('fit.model is required when fit.engine is "ollama"')
 

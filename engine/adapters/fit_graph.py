@@ -32,6 +32,7 @@ from jobpilot.engine.domain.fit import (
     ModelError,
     Requirement,
     Verdict,
+    apply_rubric,
     decide,
     evidence_from,
     extract_requirements,
@@ -122,7 +123,7 @@ class GraphFit:
                 "matches": (),
             }
         )
-        return state["fit"]
+        return apply_rubric(state["fit"], posting, settings)
 
     # ----- graph ------------------------------------------------------------------
 
@@ -144,7 +145,10 @@ class GraphFit:
         graph.add_conditional_edges(
             "relevance",
             lambda state: (
-                "relevant" if state.get("relevance", 0.0) >= RELEVANT else "off_target"
+                "relevant"
+                if state["settings"].fit.evidence_ranking
+                or state.get("relevance", 0.0) >= RELEVANT
+                else "off_target"
             ),
             {"relevant": "read_requirements", "off_target": "decide"},
         )

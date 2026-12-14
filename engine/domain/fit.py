@@ -13,16 +13,20 @@ import hashlib
 import json
 import re
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, replace
 from enum import StrEnum
 from typing import Any
 
 from jobpilot.engine.domain.facts import is_optional, required_years, sections
 from jobpilot.engine.domain.posting import Posting
-from jobpilot.engine.domain.settings import Settings
+from jobpilot.engine.domain.rubric import Scorecard, evaluate
+from jobpilot.engine.domain.screening import rules_fingerprint
+from jobpilot.engine.domain.settings import FitEngine, Settings
 
 FIT = "fit"
 FIT_VERSION = "fit/1"
+EVIDENCE_FIT = "evidence_fit"
+EVIDENCE_VERSION = "evidence/1"
 MAX_REQUIREMENTS = 25
 RELEVANT = 0.5
 
@@ -76,10 +80,20 @@ class Fit:
     biggest_gap: str
     engine: str
     notes: tuple[str, ...] = ()
+    card: Scorecard | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "tier": self.tier.value,
+            **(
+                {
+                    "card": asdict(self.card),
+                    "score": self.card.total,
+                    "grade": self.card.grade,
+                }
+                if self.card
+                else {}
+            ),
             "title_relevance": round(self.title_relevance, 3),
             "coverage": round(self.coverage, 3),
             "biggest_gap": self.biggest_gap,
@@ -101,6 +115,7 @@ class Fit:
     def from_dict(cls, data: Mapping[str, Any]) -> Fit:
         return cls(
             tier=Tier(data["tier"]),
+            card=Scorecard(**data["card"]) if data.get("card") else None,
             title_relevance=float(data["title_relevance"]),
             coverage=float(data["coverage"]),
             matches=tuple(
@@ -355,6 +370,43 @@ def decide(
     )
 
 
+def fit_inputs(settings: Settings, checker: str | None = None) -> str:
+    """One fingerprint for writing and reading. Never save private evidence text."""
+    if checker is None:
+        checker = (
+            "rules"
+            if settings.fit.engine is FitEngine.RULES
+            else f"graph:ollama:{settings.fit.model}"
+        )
+    data = (
+        settings.targets,
+        evidence_fingerprint(evidence_from(settings)),
+        settings.fit.evidence_ranking,
+        rules_fingerprint(settings),
+        checker,
+        EVIDENCE_VERSION if settings.fit.evidence_ranking else FIT_VERSION,
+    )
+    return hashlib.sha256(repr(data).encode()).hexdigest()
+
+
+def apply_rubric(fit: Fit, posting: Posting, settings: Settings) -> Fit:
+    """One decision for the rules checker and the optional model checker."""
+    if not settings.fit.evidence_ranking:
+        return fit
+    card = evaluate(posting, settings)
+    if any(m.requirement.must and m.verdict == Verdict.GAP for m in fit.matches):
+        card = replace(card, hold="Blocked by a missing required qualification")
+    if card.hold or card.total < 65:
+        tier = Tier.OFF_TARGET
+    elif card.total < 75:
+        tier = Tier.STRETCH
+    elif card.total < 85:
+        tier = Tier.POSSIBLE
+    else:
+        tier = Tier.STRONG
+    return replace(fit, tier=tier, card=card)
+
+
 def assess_with_rules(posting: Posting, settings: Settings) -> Fit:
     """The deterministic fit check: no model, nothing leaves the computer."""
     evidence = evidence_from(settings)
@@ -363,4 +415,4 @@ def assess_with_rules(posting: Posting, settings: Settings) -> Fit:
         match_rules(requirement, evidence)
         for requirement in extract_requirements(posting)
     )
-    return decide(matches, relevance, engine="rules")
+    return apply_rubric(decide(matches, relevance, engine="rules"), posting, settings)

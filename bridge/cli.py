@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import csv
 import json
 import sqlite3
 import tempfile
@@ -17,6 +18,7 @@ from rich.console import Console
 from rich.table import Table
 
 from jobpilot.bridge import importers, sources
+from jobpilot.bridge.prior_attempts import exclusions
 from jobpilot.core.config import DATA_DIR
 from jobpilot.engine.adapters.sqlite_ledger import LEDGER_FILENAME, SQLiteLedger
 from jobpilot.engine.adapters.toml_settings import SETTINGS_FILENAME, TomlSettings
@@ -25,14 +27,16 @@ from jobpilot.engine.domain import (
     BoardTarget,
     Lane,
     Screening,
+    Settings,
     SettingsError,
     Status,
+    screen,
     utc_now,
 )
-from jobpilot.engine.domain.fit import FIT, Fit
+from jobpilot.engine.domain.ranking import Ranked
 from jobpilot.engine.domain.settings import FitEngine
 from jobpilot.engine.ports import Boards, FitChecker
-from jobpilot.engine.service.fit import ACTIONABLE, FitReport, assess_fits
+from jobpilot.engine.service.fit import FitReport, assess_fits, current_grades
 from jobpilot.engine.service.ranking import rank_opportunities
 from jobpilot.engine.service.refresh import RefreshReport, refresh
 
@@ -351,8 +355,55 @@ def refresh_boards(
     )
 
 
+def _settings(path: Path | None) -> Settings:
+    source = TomlSettings(path or DATA_DIR / SETTINGS_FILENAME)
+    if path is not None and not path.is_file():
+        raise typer.BadParameter("Settings file not found")
+    try:
+        loaded, warnings = source.load()
+    except SettingsError as exc:
+        for problem in exc.problems:
+            console.print(f"[red]✗[/red] {problem}")
+        raise typer.Exit(1) from None
+    for warning in warnings:
+        console.print(f"[yellow]![/yellow] {warning}")
+    return loaded
+
+
+def _excluded(store: SQLiteLedger, loaded: Settings, path: Path) -> frozenset[str]:
+    if not loaded.fit.evidence_ranking:
+        return frozenset()
+    try:
+        if not loaded.fit.application_events:
+            raise ValueError("Missing tracker path")
+        return exclusions(
+            Path(loaded.fit.application_events).expanduser(),
+            path.with_name("applications.db"),
+            store.opportunities(Lane.JOB),
+        )
+    except (OSError, ValueError, sqlite3.Error, csv.Error):
+        console.print(
+            "Prior application check pending. Verify fit.application_events and applications.db."
+        )
+        raise typer.Exit(1) from None
+
+
+def _rows(
+    store: SQLiteLedger, loaded: Settings, path: Path, *, include_held: bool = False
+) -> list[Ranked]:
+    if loaded.fit.evidence_ranking or loaded.rules.location.require_city_state:
+        return current_grades(
+            store,
+            settings=loaded,
+            include_held=include_held,
+            excluded=_excluded(store, loaded, path),
+        )
+    return rank_opportunities(store)
+
+
 @app.command("screened")
 def screened(
+    settings: Annotated[Path | None, typer.Option(help="Local settings file.")] = None,
     ledger: Annotated[
         Path | None, typer.Option(help="Ledger file (default: data/opportunities.db).")
     ] = None,
@@ -367,15 +418,23 @@ def screened(
         console.print("No ledger yet. Run `jobpilot ledger refresh` first.")
         raise typer.Exit(1)
     rows: list[tuple[str, str, str, str]] = []
+    loaded = _settings(settings)
     with SQLiteLedger(path) as store:
         for opportunity in store.opportunities(Lane.JOB):
-            assessment = store.latest_assessment(opportunity.id, SCREEN)
-            if assessment is None or store.status(opportunity.id) not in _ACTIONABLE:
-                continue
-            screening = Screening.from_dict(assessment.result)
-            if screening.passed == failed:
+            if store.status(opportunity.id) not in _ACTIONABLE:
                 continue
             posting = store.posting(opportunity.id)
+            if loaded.fit.evidence_ranking or loaded.rules.location.require_city_state:
+                if posting is None:
+                    continue
+                screening = screen(posting, loaded)
+            else:
+                assessment = store.latest_assessment(opportunity.id, SCREEN)
+                if assessment is None:
+                    continue
+                screening = Screening.from_dict(assessment.result)
+            if screening.passed == failed:
+                continue
             where = (
                 " / ".join(posting.all_locations[:2])
                 if posting
@@ -479,14 +538,7 @@ def fit_roles(
     ] = None,
 ) -> None:
     """Judge how well each open role that passed your rules fits you."""
-    try:
-        loaded, warnings = TomlSettings(settings or DATA_DIR / SETTINGS_FILENAME).load()
-    except SettingsError as exc:
-        for problem in exc.problems:
-            console.print(f"[red]✗[/red] {problem}")
-        raise typer.Exit(1) from None
-    for warning in warnings:
-        console.print(f"[yellow]![/yellow] {warning}")
+    loaded = _settings(settings)
     try:
         chosen = FitEngine(engine.lower()) if engine else loaded.fit.engine
     except ValueError:
@@ -515,6 +567,7 @@ def fit_roles(
             store,
             _make_checker(chosen, chosen_model),
             loaded,
+            excluded=_excluded(store, loaded, path),
             now=utc_now(),
             limit=limit,
         )
@@ -523,6 +576,7 @@ def fit_roles(
 
 @app.command("fits")
 def show_fits(
+    settings: Annotated[Path | None, typer.Option(help="Local settings file.")] = None,
     tier: Annotated[
         str | None,
         typer.Option(help="Only this tier: strong, possible, stretch, or off_target."),
@@ -532,65 +586,88 @@ def show_fits(
         Path | None, typer.Option(help="Ledger file (default: data/opportunities.db).")
     ] = None,
 ) -> None:
-    """Judged open roles, best fits first, with the biggest gap for each."""
+    """Inspect grades including review holds, highest raw score first."""
     path = ledger or DATA_DIR / LEDGER_FILENAME
     if not path.exists():
         console.print("No ledger yet. Run `jobpilot ledger refresh` first.")
         raise typer.Exit(1)
-    rows: list[tuple[Fit, str, str]] = []
+    loaded = _settings(settings)
     with SQLiteLedger(path) as store:
-        for opportunity in store.opportunities(Lane.JOB):
-            assessment = store.latest_assessment(opportunity.id, FIT)
-            if assessment is None or store.status(opportunity.id) not in ACTIONABLE:
-                continue
-            fit = Fit.from_dict(assessment.result)
-            if tier and fit.tier.value != tier.lower():
-                continue
-            rows.append((fit, opportunity.company, opportunity.title))
-    rows.sort(
-        key=lambda row: (
-            _TIER_ORDER[row[0].tier.value],
-            -row[0].coverage,
-            -row[0].title_relevance,
-            row[1].lower(),
-        )
-    )
-    table = Table(title=f"Fit ({len(rows)} judged)")
-    for column in ("Fit", "Company", "Role", "Covered", "Biggest gap"):
+        rows = _rows(store, loaded, path, include_held=True)
+    judged = [
+        r for r in rows if r.fit and (not tier or r.fit.tier.value == tier.lower())
+    ]
+    table = Table(title=f"Fit ({len(judged)} judged)")
+    for column in ("Fit", "Company", "Role", "Score", "Review"):
         table.add_column(column, overflow="fold")
-    for fit, company, title in rows[:limit]:
+    for row in judged[:limit]:
+        fit = row.fit
+        assert fit is not None
         table.add_row(
-            fit.tier.value.replace("_", " "),
-            company,
-            title,
-            f"{round(fit.coverage * 100)}%",
-            fit.biggest_gap,
+            ("Hold" if fit.card.hold else fit.card.grade)
+            if fit.card
+            else fit.tier.value.replace("_", " "),
+            row.opportunity.company,
+            row.opportunity.title,
+            f"{row.score:g}",
+            (fit.card.hold or fit.card.explain()) if fit.card else fit.biggest_gap,
         )
     console.print(table)
 
 
 @app.command("ranked")
 def show_ranked(
+    settings: Annotated[Path | None, typer.Option(help="Local settings file.")] = None,
+    field_service: Annotated[
+        bool, typer.Option("--field-service", help="Show just field service grades.")
+    ] = False,
     limit: Annotated[int, typer.Option(help="Most rows to show.")] = 20,
     ledger: Annotated[
         Path | None, typer.Option(help="Ledger file (default: data/opportunities.db).")
     ] = None,
 ) -> None:
-    """Open roles that passed your rules, ranked by fit, best first."""
+    """Saved roles that passed your rules, ranked by fit, best first."""
     path = ledger or DATA_DIR / LEDGER_FILENAME
     if not path.exists():
         console.print("No ledger yet. Run `jobpilot ledger refresh` first.")
         raise typer.Exit(1)
+    loaded = _settings(settings)
     with SQLiteLedger(path) as store:
-        ranked = rank_opportunities(store)
+        ranked = _rows(store, loaded, path)
+        if loaded.fit.evidence_ranking:
+            pending = sum(not row.judged for row in ranked)
+            if pending:
+                console.print(
+                    f"{pending} pending. Run ledger fit with the same settings."
+                )
+            ranked = [
+                row
+                for row in ranked
+                if row.fit
+                and row.fit.card
+                and row.fit.card.field_service == field_service
+            ]
+            if not field_service:
+                console.print(
+                    "Separate field service results: ledger ranked --field-service"
+                )
         places = {}
-        for row in ranked:
+        for row in ranked[:limit]:
+            if loaded.rules.location.require_city_state:
+                places[row.opportunity.id] = next(
+                    c.detail for c in row.screening.checks if c.rule == "location"
+                )
+                continue
             posting = store.posting(row.opportunity.id)
             places[row.opportunity.id] = (
                 " / ".join(posting.all_locations[:2])
                 if posting
                 else row.opportunity.location
             )
+    if loaded.fit.evidence_ranking:
+        console.print(
+            "Saved postings only. Verify the opening and requirements before applying."
+        )
     table = Table(title=f"Ranked roles ({len(ranked)} passed your rules)")
     for column in ("#", "Score", "Fit", "Company", "Role", "Where", "Why"):
         table.add_column(column, overflow="fold")
@@ -598,7 +675,9 @@ def show_ranked(
         table.add_row(
             str(index),
             f"{row.score:.0f}" if row.judged else "—",
-            row.fit.tier.value.replace("_", " ") if row.fit else "not judged",
+            row.fit.card.grade
+            if row.fit and row.fit.card
+            else (row.fit.tier.value.replace("_", " ") if row.fit else "not judged"),
             row.opportunity.company,
             row.opportunity.title,
             places[row.opportunity.id],

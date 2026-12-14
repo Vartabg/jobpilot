@@ -19,6 +19,7 @@ from typing import Any
 
 from jobpilot.engine.domain.events import normalize_timestamp
 from jobpilot.engine.domain.facts import (
+    US_STATE_NAMES,
     annual_pay_max,
     names_no_city,
     region,
@@ -133,8 +134,42 @@ def _company_key(name: str) -> str:
     return re.sub(r"[^a-z0-9]+", "", _COMPANY_SUFFIXES.sub("", name.lower()))
 
 
+def _work_city(posting: Posting, homes: tuple[str, ...]) -> Check:
+    """Match a work site, never a territory or a mention in the job description."""
+    if posting.workplace is Workplace.REMOTE:
+        return Check(
+            "location", Outcome.FAIL, "Remote work without a verified on-site option"
+        )
+    sites = [
+        site.strip()
+        for place in posting.all_locations
+        for site in re.split(r"[;/|\n]|\s+or\s+", place)
+    ]
+    for home in homes:
+        city, _, state = home.rpartition(",")
+        city, state = city.strip(), state.strip().upper()
+        if not city or state not in US_STATE_NAMES:
+            continue
+        for site in sites:
+            if re.fullmatch(
+                r"(?:(?:on[- ]?site|hybrid)\s*[:-]?\s*)?"
+                + re.escape(city)
+                + r"\s*,\s*(?:"
+                + state
+                + "|"
+                + US_STATE_NAMES[state]
+                + r")(?:,\s*(?:US|USA|United States))?(?:\s*[-(]?\s*(?:on[- ]?site|hybrid)\)?)?",
+                site,
+                re.I,
+            ):
+                return Check("location", Outcome.PASS, home)
+    return Check("location", Outcome.FAIL, "No approved work city and state listed")
+
+
 def _location(posting: Posting, settings: Settings) -> Check:
     rules = settings.rules.location
+    if rules.require_city_state:
+        return _work_city(posting, rules.home)
     places = posting.all_locations
     listed = " / ".join(places) or "no location listed"
     for home in rules.home:

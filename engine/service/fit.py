@@ -9,7 +9,6 @@ only judged again when one of those changes.
 from __future__ import annotations
 
 import hashlib
-import json
 from collections import Counter
 from dataclasses import dataclass, field
 
@@ -20,15 +19,20 @@ from jobpilot.engine.domain import (
     Screening,
     Settings,
     Status,
+    screen,
 )
 from jobpilot.engine.domain.fit import (
+    EVIDENCE_FIT,
+    EVIDENCE_VERSION,
     FIT,
     FIT_VERSION,
+    Fit,
     ModelError,
-    evidence_fingerprint,
-    evidence_from,
+    fit_inputs,
     title_relevance,
 )
+from jobpilot.engine.domain.ranking import Ranked, build_ranked
+from jobpilot.engine.domain.rubric import evaluate
 from jobpilot.engine.ports import FitChecker, Ledger
 
 ACTIONABLE = frozenset({Status.NEW, Status.SHORTLISTED, Status.READY})
@@ -44,35 +48,44 @@ class FitReport:
     by_tier: Counter[str] = field(default_factory=Counter)
 
 
-def _targets_fingerprint(settings: Settings) -> str:
-    return hashlib.sha256(
-        json.dumps(list(settings.targets.titles)).encode()
-    ).hexdigest()[:16]
-
-
 def assess_fits(
     ledger: Ledger,
     checker: FitChecker,
     settings: Settings,
     *,
     now: str,
+    excluded: frozenset[str] = frozenset(),
     limit: int | None = None,
 ) -> FitReport:
     report = FitReport()
-    inputs = f"{evidence_fingerprint(evidence_from(settings))}:{_targets_fingerprint(settings)}"
+    inputs = fit_inputs(settings, checker.name)
+    kind, version = (
+        (EVIDENCE_FIT, EVIDENCE_VERSION)
+        if settings.fit.evidence_ranking
+        else (FIT, FIT_VERSION)
+    )
     candidates = []
     for opportunity in ledger.opportunities(Lane.JOB):
-        if ledger.status(opportunity.id) not in ACTIONABLE:
-            continue
-        screening = ledger.latest_assessment(opportunity.id, SCREEN)
-        posting = ledger.posting(opportunity.id)
         if (
-            screening is None
-            or posting is None
-            or not Screening.from_dict(screening.result).passed
+            opportunity.id in excluded
+            or ledger.status(opportunity.id) not in ACTIONABLE
         ):
             continue
-        relevance = title_relevance(opportunity.title, settings.targets.titles)
+        posting = ledger.posting(opportunity.id)
+        if posting is None:
+            continue
+        if settings.fit.evidence_ranking or settings.rules.location.require_city_state:
+            if not screen(posting, settings).passed:
+                continue
+        else:
+            saved = ledger.latest_assessment(opportunity.id, SCREEN)
+            if saved is None or not Screening.from_dict(saved.result).passed:
+                continue
+        if settings.fit.evidence_ranking:
+            card = evaluate(posting, settings)
+            relevance = -1 if card.hold else card.total
+        else:
+            relevance = title_relevance(opportunity.title, settings.targets.titles)
         candidates.append((relevance, opportunity, posting))
     candidates.sort(
         key=lambda row: (-row[0], row[1].company.lower(), row[1].title.lower())
@@ -80,8 +93,8 @@ def assess_fits(
 
     for _, opportunity, posting in candidates:
         report.candidates += 1
-        basis = f"{posting.content_hash}:{inputs}:{checker.name}:{FIT_VERSION}"
-        latest = ledger.latest_assessment(opportunity.id, FIT)
+        basis = f"{posting.content_hash}:{inputs}"
+        latest = ledger.latest_assessment(opportunity.id, kind)
         if latest is not None and latest.basis == basis:
             report.up_to_date += 1
             report.by_tier[str(latest.result.get("tier", ""))] += 1
@@ -94,9 +107,67 @@ def assess_fits(
         except ModelError as exc:
             report.failed.append(f"{opportunity.company} — {opportunity.title}: {exc}")
             continue
+        # A -> B -> A is a new decision. Include the preceding assessment
+        # so append-only deduplication cannot leave B as the latest judgment.
+        revision = hashlib.sha256(
+            f"{opportunity.id}:{basis}:{latest.id if latest else ''}".encode()
+        ).hexdigest()
         ledger.record_assessment(
-            Assessment(opportunity.id, FIT, FIT_VERSION, now, fit.to_dict(), basis)
+            Assessment(
+                opportunity.id,
+                kind,
+                version,
+                now,
+                fit.to_dict(),
+                basis,
+                id="asm_" + revision[:24],
+            )
         )
         report.assessed += 1
         report.by_tier[fit.tier.value] += 1
     return report
+
+
+def current_grades(
+    ledger: Ledger,
+    *,
+    settings: Settings,
+    excluded: frozenset[str] = frozenset(),
+    include_held: bool = False,
+) -> list[Ranked]:
+    """Read the opt-in shortlist without mixing grades with legacy title scores."""
+    inputs = fit_inputs(settings)
+    kind = EVIDENCE_FIT if settings.fit.evidence_ranking else FIT
+    rows = []
+    for role in ledger.opportunities(Lane.JOB):
+        if role.id in excluded or ledger.status(role.id) not in ACTIONABLE:
+            continue
+        posting = ledger.posting(role.id)
+        if posting is None:
+            continue
+        screening = screen(posting, settings)
+        if not screening.passed:
+            continue
+        saved = ledger.latest_assessment(role.id, kind)
+        if not saved or saved.basis != f"{posting.content_hash}:{inputs}":
+            rows.append(build_ranked(role, screening, None))
+            continue
+        fit = Fit.from_dict(saved.result)
+        if not settings.fit.evidence_ranking:
+            rows.append(build_ranked(role, screening, fit))
+            continue
+        card = fit.card
+        if card is None or (card.hold and not include_held):
+            continue
+        reasons = [card.explain()]
+        reasons.extend(
+            c.detail for c in screening.checks if c.rule == "travel" and "%" in c.detail
+        )
+        reasons.extend(c.detail for c in screening.unknowns)
+        rows.append(Ranked(role, card.total, fit, screening, tuple(reasons)))
+    rows.sort(
+        key=lambda r: (r.opportunity.company.lower(), r.opportunity.title.lower())
+    )
+    rows.sort(key=lambda r: r.opportunity.last_seen, reverse=True)
+    rows.sort(key=lambda r: (r.judged, r.score), reverse=True)
+    return rows
