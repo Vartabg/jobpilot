@@ -15,9 +15,11 @@ For a private package that starts with your verified details and a PDF, add `--p
 
 ## Apply with the side panel
 
+Version 0.8.5 opens with **Fill details** and **Attach résumé**. Choose a PDF and check the filename before confirming. Switching tabs or jobs cancels the attachment. Use **More** for everything else, including your profile, saved applications and run history. The panel reopens with More closed.
+
 - **Profile:** edit verified contact details, work authorization, work history, and education. An unanswered authorization question remains unknown; it does not become a yes or no by default.
 - **Résumés:** add PDFs and choose which version to use for the current application.
-- **Current job:** review the captured company, role, and URL before saving them. Inspect the form, fill supported details, then review the remaining fields.
+- **More → Job** — review the captured company, role, and URL before saving them. Inspect the form, fill supported details, then review the remaining fields.
 - **Tracker:** save an application as started. After the employer shows its submission confirmation, mark it submitted yourself. Filling fields or attaching a file does not mean an application was submitted.
 
 The extension never presses the employer's submit button. Review every answer and attachment on the employer's page before submitting. Consent, signatures, demographic questions, salary expectations, and job-specific claims require your answer.
@@ -37,6 +39,8 @@ An interrupted action retains the frame results already returned. If the panel c
 To update an unpacked installation without creating a second extension identity, replace its packaged code in the same folder, then **Reload** JobPilot in Chrome's extension manager. Keep `initial-data.json` and `initial-resume.pdf` if present; runtime profile, résumé library, and tracking data are stored in Chrome, not those seed files. Keep a backup of the old package and export your workspace before removing the extension. Updating the folder does not activate new code until Reload.
 
 A résumé result of **prepared** means a file was placed in the upload control. **Accepted** means the page displayed attachment evidence without a detected upload error; the employer's final application review remains the authority. An unlabelled or unrelated upload control is never treated as a résumé field.
+
+Version 0.8.4 restricts each action to one visible application. It skips signup forms and reference sections, preserves intentional clears during a run, and leaves ambiguous uploads and dropdowns for manual review. History hides attachment labels and filenames, including older records when exported. Problems beyond the first 200 fields still appear in the problem count.
 
 ## Run history and problem reports
 

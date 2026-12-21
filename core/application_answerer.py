@@ -349,17 +349,14 @@ class ApplicationAnswerer:
                 )
             )
 
+        answers = {True: "yes", False: "no", None: "unknown"}
         profile_bits = [
             f"Name: {profile.first_name} {profile.last_name}".strip(),
             f"Current title: {profile.current_title}",
             f"Location: {profile.city}, {profile.state}",
             f"Years of experience: {profile.years_of_experience}",
-            "US work authorized: yes"
-            if profile.authorized_to_work
-            else "US work authorized: no",
-            "Requires sponsorship: yes"
-            if profile.requires_sponsorship
-            else "Requires sponsorship: no",
+            f"US work authorized: {answers[profile.authorized_to_work]}",
+            f"Requires sponsorship: {answers[profile.requires_sponsorship]}",
         ]
 
         return textwrap.dedent(f"""

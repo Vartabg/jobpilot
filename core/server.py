@@ -38,6 +38,7 @@ from jobpilot.core.queue_builder import (
     get_job,
     load_queue,
     reconcile_queue_with_tracker,
+    record_confirmed_application,
     save_queue,
     update_job_status,
 )
@@ -49,7 +50,7 @@ PROJECT_ROOT = Path(__file__).parent.parent
 DASHBOARD_PATH = PROJECT_ROOT / "ui" / "dashboard.html"
 
 app = FastAPI(title="JobPilot Remote", version="0.3.0")
-install_authentication(app)
+install_authentication(app, dashboard=True)
 
 
 @app.exception_handler(QueueLoadError)
@@ -102,24 +103,21 @@ def _bookmarklet_profile() -> dict:
         "email": p.email,
         "phone": p.phone,
         "city": p.city,
-        "state": p.state,
-        "country": p.country or "United States",
-        "zip": p.zip_code,
+        "region": p.state,
+        "country": p.country,
+        "postal_code": p.zip_code,
         "linkedin": p.linkedin_url,
         "portfolio": p.portfolio_url,
         "github": p.github_url,
-        "current_title": p.current_title,
-        "years_experience": str(p.years_of_experience),
-        "authorized_to_work": p.authorized_to_work,
-        "requires_sponsorship": p.requires_sponsorship,
-        "custom_answers": p.custom_answers or {},
+        "headline": p.current_title,
     }
 
 
-def _bookmarklet_js() -> tuple[str, str]:
-    """Return (raw, minified) bookmarklet JS with the profile baked in."""
-    js = BOOKMARKLET_TEMPLATE.replace("__PROFILE__", json.dumps(_bookmarklet_profile()))
-    return js, " ".join(js.split())
+def _bookmarklet_js() -> str:
+    """Use the same empty contact field allowlist as the standalone app."""
+    source = (PROJECT_ROOT / "product/static/fill.js").read_text(encoding="utf-8")
+    function = source.strip().removesuffix(";")
+    return f"{function}({json.dumps(_bookmarklet_profile())});void(0)"
 
 
 @app.get("/install", include_in_schema=False)
@@ -129,8 +127,7 @@ async def install_page() -> HTMLResponse:
     # Generate the bookmarklet URL
     import urllib.parse as _up
 
-    _, js_min = _bookmarklet_js()
-    href = "javascript:" + _up.quote(js_min)
+    href = "javascript:" + _up.quote(_bookmarklet_js(), safe="")
 
     html = f"""<!DOCTYPE html>
 <html lang="en"><head>
@@ -166,7 +163,7 @@ async def install_page() -> HTMLResponse:
 <a href="/" class="back">← Back to JobPilot</a>
 <h1>⚡ Install the Fill Button</h1>
 
-<p>The button below fills any job application form with your profile. Works on Greenhouse, Lever, Ashby, Workday, and most ATS forms.</p>
+<p>Replace older bookmarks to use this version. It fills empty contact fields only.</p>
 
 <h2>Step 1 — Save it to bookmarks</h2>
 <p>Drag or tap the button below to test:</p>
@@ -195,9 +192,9 @@ async def install_page() -> HTMLResponse:
 </div>
 
 <h2>What it fills automatically</h2>
-<p>Name, email, phone, LinkedIn, portfolio, location, current title, and work authorization and sponsorship answers from your saved profile. Review all answers before submitting.</p>
+<p>Name, email, phone, LinkedIn, portfolio, location and current title from your saved profile. Review all answers before submitting.</p>
 
-<p>Answer referral source, relocation, privacy and acknowledgment, employment-history, and voluntary demographic questions yourself on each form.</p>
+<p>Answer work authorization, sponsorship, referral source, relocation, privacy and acknowledgment, employment-history, and voluntary demographic questions yourself on each form.</p>
 
 <p style="margin-top:24px; color:#8b949e; font-size:13px">
   <b>What it can't do:</b> Upload your resume file (iOS blocks programmatic file selection), solve CAPTCHAs (designed to require humans), answer essay questions (that's your voice — do those manually).
@@ -225,9 +222,13 @@ async def api_queue() -> JSONResponse:
 @app.post("/api/queue/refresh")
 async def api_queue_refresh() -> JSONResponse:
     def _run() -> int:
-        jobs = build_queue(limit=100)
-        save_queue(jobs)
-        return len(jobs)
+        tracker = get_application_tracker()
+        try:
+            jobs = build_queue(limit=100)
+            save_queue(jobs)
+            return len(jobs)
+        finally:
+            tracker.close()
 
     count = await asyncio.to_thread(_run)
     return JSONResponse({"ok": True, "count": count})
@@ -314,10 +315,15 @@ async def api_mark_applied(job_id: str) -> JSONResponse:
     job = get_job(job_id)
     if not job:
         raise HTTPException(404, f"Job {job_id} not found")
-    if not update_job_status(job_id, "applied"):
-        raise HTTPException(404, f"Job {job_id} not found")
-    get_application_tracker().mark_applied(job.url, job.title, job.company)
-    return JSONResponse({"ok": True})
+    try:
+        status = record_confirmed_application(job)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    if status is None:
+        raise HTTPException(
+            409, "Application saved in history. Refresh to reconcile the queue."
+        )
+    return JSONResponse({"ok": True, "status": status})
 
 
 @app.post("/api/job/{job_id}/skip")
@@ -376,161 +382,16 @@ async def api_latest_draft() -> JSONResponse:
 async def api_bookmarklet() -> JSONResponse:
     """Return a self-contained JS bookmarklet with profile data baked in.
     User saves this as a Safari bookmark, taps it on any job form to auto-fill."""
-    # URL-encode for bookmark use (minify whitespace)
     import urllib.parse as _up
 
-    js, js_min = _bookmarklet_js()
+    js = _bookmarklet_js()
     return JSONResponse(
         {
-            "bookmarklet": "javascript:" + _up.quote(js_min),
+            "bookmarklet": "javascript:" + _up.quote(js, safe=""),
             "raw": js,
-            "preview": js_min[:200] + "…",
+            "preview": "Fill empty contact fields only",
         }
     )
-
-
-# Self-contained form-fill bookmarklet. Form-specific and voluntary answers
-# stay blank for manual review, as they do in extension/content.js.
-# NOTE: this template is minified by collapsing all whitespace to single
-# spaces, so comments inside it MUST use /* */ form — a // comment would
-# swallow the rest of the script.
-BOOKMARKLET_TEMPLATE = r"""
-(function(){
-  var P = __PROFILE__;
-  var filled = 0, skipped = 0;
-
-  function labelOf(el){
-    try {
-      if (el.getAttribute('aria-label')) return el.getAttribute('aria-label');
-      if (el.id) {
-        var l = document.querySelector('label[for="' + CSS.escape(el.id) + '"]');
-        if (l) return l.innerText.trim();
-      }
-      var p = el.parentElement;
-      for (var i=0; i<5 && p; i++){
-        if (p.tagName === 'LABEL') return p.innerText.trim();
-        var lbl = p.querySelector('label, legend');
-        if (lbl && !lbl.contains(el)) return lbl.innerText.trim();
-        p = p.parentElement;
-      }
-      return el.getAttribute('placeholder') || el.name || el.id || '';
-    } catch(e){ return ''; }
-  }
-
-  function shouldReview(label){
-    return /how did you hear|hear about|referral|privacy|consent|terms|agreement|acknowledg|signature|certify|gender|race|ethnic|hispanic|latino|veteran|disability|relocat|in.office|on.site|onsite|hybrid|commut|current employer|last employer|previously worked|ever worked|family member|conflict of interest/i.test(label || '');
-  }
-
-  function valueFor(label){
-    var l = (label || '').toLowerCase();
-    if (/first\s*name|firstname|given name/.test(l)) return P.first_name;
-    if (/last\s*name|lastname|family name|surname/.test(l)) return P.last_name;
-    if (/preferred name|nickname/.test(l)) return P.first_name;
-    if (/full\s*name|your name/.test(l) || l.trim() === 'name') return P.full_name;
-    if (/email/.test(l)) return P.email;
-    if (/phone|mobile|cell|telephone/.test(l)) return P.phone;
-    if (/location.*city|^city$/.test(l)) return P.city;
-    if (/^state$|region/.test(l)) return P.state;
-    if (/zip|postal/.test(l)) return P.zip;
-    if (/country/.test(l)) return P.country;
-    if (/linkedin/.test(l)) return P.linkedin;
-    if (/github/.test(l)) return P.github;
-    if (/portfolio|website|personal site/.test(l)) return P.portfolio;
-    if (/current title|current role|job title|headline/.test(l)) return P.current_title;
-    /* Custom answers fuzzy match */
-    for (var q in P.custom_answers) {
-      if (q.toLowerCase().indexOf(l) >= 0 || l.indexOf(q.toLowerCase()) >= 0) return P.custom_answers[q];
-    }
-    return null;
-  }
-
-  function yesNoFor(label){
-    var l = (label || '').toLowerCase();
-    if (/authorized to work|legally authorized|eligible to work/.test(l)) return P.authorized_to_work === true ? 'Yes' : P.authorized_to_work === false ? 'No' : null;
-    if (/sponsorship|visa sponsor|require sponsorship/.test(l)) return P.requires_sponsorship === true ? 'Yes' : P.requires_sponsorship === false ? 'No' : null;
-    return null;
-  }
-
-  /* Fill text-like inputs */
-  var textSel = 'input[type="text"]:not([disabled]):not([readonly]), input[type="email"]:not([disabled]):not([readonly]), input[type="tel"]:not([disabled]):not([readonly]), input[type="url"]:not([disabled]):not([readonly]), input[type="number"]:not([disabled]):not([readonly]), input:not([type]):not([disabled]):not([readonly]), textarea:not([disabled]):not([readonly])';
-  document.querySelectorAll(textSel).forEach(function(el){
-    try {
-      if (el.value && el.value.trim()) return;
-      if (el.offsetParent === null) return;
-      var label = labelOf(el);
-      if (shouldReview(label)) { skipped++; return; }
-      var v = valueFor(label);
-      if (v) {
-        var proto = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value') || Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value');
-        if (proto && proto.set) proto.set.call(el, v); else el.value = v;
-        el.dispatchEvent(new Event('input', { bubbles: true }));
-        el.dispatchEvent(new Event('change', { bubbles: true }));
-        filled++;
-      } else { skipped++; }
-    } catch(e){}
-  });
-
-  /* Fill native <select>s (including hidden ones wrapped by Select2/React) */
-  document.querySelectorAll('select:not([disabled])').forEach(function(sel){
-    try {
-      if (sel.value && sel.value.trim() && sel.value.toLowerCase() !== 'select') return;
-      var label = labelOf(sel);
-      if (shouldReview(label)) { skipped++; return; }
-      var target = valueFor(label) || yesNoFor(label);
-      if (!target) { skipped++; return; }
-      var targets = target.split('||').map(function(s){return s.trim().toLowerCase();});
-      var opts = Array.from(sel.options);
-      var match = null;
-      for (var i=0; i<targets.length && !match; i++){
-        var n = targets[i];
-        match = opts.find(function(o){return o.text.trim().toLowerCase() === n;});
-        if (!match) match = opts.find(function(o){return o.text.toLowerCase().indexOf(n) >= 0;});
-      }
-      if (match) {
-        sel.value = match.value;
-        sel.dispatchEvent(new Event('input', { bubbles: true }));
-        sel.dispatchEvent(new Event('change', { bubbles: true }));
-        if (window.jQuery && jQuery(sel).data('select2')) jQuery(sel).val(match.value).trigger('change');
-        filled++;
-      } else { skipped++; }
-    } catch(e){}
-  });
-
-  /* Radio groups (yes/no + EEO questions) */
-  document.querySelectorAll('fieldset, div[role="radiogroup"], ul.application-question').forEach(function(group){
-    try {
-      var q = (group.querySelector('legend, label, .application-label') || group).innerText.slice(0,200);
-      if (shouldReview(q)) { skipped++; return; }
-      var target = valueFor(q) || yesNoFor(q);
-      if (!target) return;
-      var targets = target.split('||').map(function(s){return s.trim().toLowerCase();});
-      var radios = group.querySelectorAll('input[type="radio"]');
-      for (var t=0; t<targets.length; t++){
-        var n = targets[t], done = false;
-        for (var i=0; i<radios.length; i++){
-          var r = radios[i];
-          var rl = (labelOf(r) + ' ' + (r.value || '')).toLowerCase();
-          if (rl.indexOf(n) >= 0) {
-            r.checked = true;
-            r.dispatchEvent(new Event('change', { bubbles: true }));
-            filled++;
-            done = true;
-            break;
-          }
-        }
-        if (done) break;
-      }
-    } catch(e){}
-  });
-
-  var msg = '✓ Filled ' + filled + ' fields. Review unanswered questions, upload resume, and submit manually.';
-  var t = document.createElement('div');
-  t.style.cssText = 'position:fixed;top:20px;right:20px;background:#238636;color:#fff;padding:12px 18px;border-radius:10px;z-index:999999;font:14px -apple-system;box-shadow:0 4px 12px rgba(0,0,0,0.3);';
-  t.textContent = msg;
-  document.body.appendChild(t);
-  setTimeout(function(){ t.remove(); }, 4000);
-})();
-"""
 
 
 # ---------------------------------------------------------------------------

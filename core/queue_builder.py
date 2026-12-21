@@ -639,6 +639,17 @@ def update_job_status(job_id: str, status: str) -> bool:
     return False
 
 
+def record_confirmed_application(job: QueueJob) -> str | None:
+    """Return the durable status, or None if the queue still needs reconciliation."""
+    row = get_application_tracker().mark_applied(job.url, job.title, job.company)
+    try:
+        if update_job_status(job.id, row.status):
+            return row.status
+    except (OSError, QueueLoadError):
+        log.warning("Application saved but the queue could not be updated")
+    return None
+
+
 def reconcile_queue_with_tracker() -> tuple[int, int]:
     """Apply live policy and cross-source evidence states to queue.json."""
     queue = load_queue()

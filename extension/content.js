@@ -47,8 +47,54 @@
     if (combo(el)) return !!selectedReact(el) || (!reactControl(el) && !!el.value && el.getAttribute('aria-expanded') !== 'true');
     return !!String(el.value || '').trim();
   }
-  function inventory(onError = () => {}) {
-    const controls = [...document.querySelectorAll("input, textarea, select, [role='combobox']:not(input), [role='checkbox']:not(input), [role='radiogroup'], .ashby-application-form-input-yesno")];
+  const controlsSelector = "input, textarea, select, [role='combobox']:not(input), [role='checkbox']:not(input), [role='radiogroup'], .ashby-application-form-input-yesno";
+  const formSelector = "form, [role='form'], #application-form";
+  const owner = el => el.form || el.closest(formSelector) || document;
+  const otherPerson = /\b(references?|referees?|emergency contact|spouse|dependent contact|supervisor|manager contact|recommender|referrer|next of kin)\b/;
+  const otherForm = /\b(sign ?up|sign ?in|log ?in|subscribe|subscription|newsletter|job alerts?|search|talent community)\b/;
+  const heading = node => norm([
+    node.id, node.getAttribute('name'), node.getAttribute('aria-label'), node.getAttribute('data-jobpilot-section'),
+    node.querySelector(':scope > legend, :scope > h1, :scope > h2, :scope > h3, :scope > h4, :scope > [role=heading]')?.textContent,
+    ...(node.getAttribute('aria-labelledby') || '').split(/\s+/).map(id => id && document.getElementById(id)?.textContent),
+  ].join(' '));
+  function applicantControl(el) {
+    const form = owner(el);
+    // A form= attribute can associate a physical sibling with the chosen form.
+    if (el.form && el.closest('form') !== el.form) return false;
+    if (el.hasAttribute('form') && !el.form) return false;
+    if (identifiers(el).some(text => otherPerson.test(text) || otherForm.test(text))) return false;
+    for (let node = el.parentElement; node && node !== document.body; node = node.parentElement) {
+      const title = heading(node);
+      if (otherPerson.test(title) || otherForm.test(title)) return false;
+      if (node === form) break;
+    }
+    return true;
+  }
+  function discoverScope() {
+    const roots = new Set();
+    for (const el of document.querySelectorAll(controlsSelector)) {
+      if (el.disabled || ['hidden','search','submit','button','reset','password'].includes(el.type)) continue;
+      if (!visible(el) && !(el.type === 'file' && visible(wrapper(el)))) continue;
+      if (applicantControl(el)) roots.add(owner(el));
+    }
+    return {root: roots.size === 1 ? [...roots][0] : null, count: roots.size};
+  }
+  // A document may contain several forms. Bind the probe to the actual owner
+  // so a new form cannot inherit a grant made to one that disappeared.
+  const scopeIds = new WeakMap();
+  function scopeId(root) {
+    if (!root) return '';
+    if (!scopeIds.has(root)) scopeIds.set(root, crypto.randomUUID());
+    return scopeIds.get(root);
+  }
+  globalThis.__jobpilotDiscover = () => {
+    const {root, count} = discoverScope();
+    return {pageUrl:location.href, hasForm:count>0, ambiguous:count>1, scopeId:scopeId(root),
+      isTop:window===top, visibleEmbeds:window===top
+        ? [...document.querySelectorAll('iframe')].filter(visible).map(frame=>frame.src).filter(Boolean) : []};
+  };
+  function inventory(root, onError = () => {}) {
+    const controls = [...root.querySelectorAll(controlsSelector)].filter(el=>owner(el)===root && applicantControl(el));
     const seenRadio = new Set();
     return controls.flatMap(el => { try {
       const choiceProxy=['radio','checkbox'].includes(el.type) && visible(el.closest('.ashby-application-form-input-radio-group-option, .ashby-application-form-input-checkbox-group-option'));
@@ -72,7 +118,8 @@
   }
   const DENY = /\breferr|\breferred\b|pronoun|citizen|nationality|ethnic|race\b|racial|gender|sex\b|disabil|veteran|consent|agree|certif|signature|privacy|salary|compensation|desired pay|relocat|how.*hear|years.*experience|how many years|why\b|describe|explain|tell (us|me)|cover letter|reason for leaving|emergency|spouse|recruiter|employee (id|number|name)|sponsorship.*type|type.*sponsorship|not authorized/;
   function historyContext(el, profile) {
-    const groups = [...document.querySelectorAll('fieldset, [data-jobpilot-section]')];
+    const root = owner(el);
+    const groups = [...root.querySelectorAll('fieldset, [data-jobpilot-section]')].filter(group=>owner(group)===root && applicantControl(group));
     const classify = group => {
       const title = norm(group.getAttribute('data-jobpilot-section') || group.querySelector(':scope > legend, :scope > h2, :scope > h3')?.textContent);
       return /^(work experience|employment history|work history|professional experience)(\s+\d+)?$/.test(title) ? 'work_history' : /^(education|education history)(\s+\d+)?$/.test(title) ? 'education' : null;
@@ -153,52 +200,70 @@
   function menuFor(el) {
     const ctrl = reactControl(el) || el, input = el.tagName === 'INPUT' ? el : ctrl.querySelector('input');
     const listId = el.getAttribute('aria-controls') || el.getAttribute('aria-owns') || input?.getAttribute('aria-controls') || input?.getAttribute('aria-owns');
-    if (listId) return document.getElementById(listId);
+    if (listId) {
+      const matches = document.querySelectorAll('#' + CSS.escape(listId));
+      const menu = matches.length===1 ? matches[0] : null;
+      if (!menu?.matches("[role='listbox']") || !visible(menu)) return null;
+      return owner(menu)===owner(el) || owner(menu)===document ? menu : null;
+    }
     // An unassociated portal menu is deliberately not searched globally.
-    const scope = ctrl.closest('.ashby-application-form-field-entry, .select-shell, .field, .field-wrapper, .form-field, [data-field], fieldset') || ctrl.parentElement;
+    const scope = ctrl.closest('.ashby-application-form-field-entry, .select-shell, .field, .field-wrapper, .form-field, [data-field], fieldset');
+    if (!scope || owner(scope)!==owner(el)) return null;
     const menus = [...scope.querySelectorAll("[role='listbox']")].filter(visible);
     return menus.length === 1 ? menus[0] : null;
   }
-  async function fillCombo(el, rule, profile) {
+  function safeOption(el, option) {
+    if (!option?.isConnected || !visible(option) || !menuFor(el)?.contains(option)) return false;
+    if (option.closest("a, input, label, [disabled], [aria-disabled=true]")) return false;
+    const button = option.closest("button");
+    if (button && (button.type !== "button" || button.form !== el.form)) return false;
+    return owner(option)===owner(el) || owner(option)===document;
+  }
+  async function fillCombo(el, rule, profile, current) {
     const value = rule.value;
     const ctrl = reactControl(el) || el, input = el.tagName === 'INPUT' ? el : ctrl.querySelector('input');
     const before = input?.value || '';
     input?.focus();
     ctrl.dispatchEvent(new MouseEvent('mousedown',{bubbles:true,button:0}));
     ctrl.dispatchEvent(new MouseEvent('mouseup',{bubbles:true,button:0}));
+    if (!current() || (input && (owner(input)!==owner(el) || input.value!==before))) return 'preserved';
     if (input && !/^(Yes|No)$/.test(value)) setText(input,rule.key === 'location' ? profile.city : value);
     const query = input?.value || '';
     const applicantChanged = () => !!selectedReact(el) || (input && input.value !== query);
     let option = null;
     for (let attempt=0; attempt<35; attempt++) {
       await pause(100);
-      if (!el.isConnected) break;
+      if (!current()) return 'preserved';
       if (applicantChanged()) return 'preserved';
       const menu = menuFor(el);
       const options = [...(menu?.querySelectorAll("[role='option'], [class*='select__option']") || [])].filter(visible);
       option = exactOption(options,rule,profile);
       if (option) break;
     }
+    if (option && !safeOption(el, option)) option = null;
     if (option) {
-      if (applicantChanged()) return 'preserved';
+      if (!current() || applicantChanged()) return 'preserved';
       option.dispatchEvent(new MouseEvent('mousedown',{bubbles:true,button:0}));
+      if (!current() || !safeOption(el,option)) return 'preserved';
       option.dispatchEvent(new MouseEvent('mouseup',{bubbles:true,button:0}));
+      if (!current() || !safeOption(el,option)) return 'preserved';
       option.click();
       await pause(100);
     }
+    if (!current()) return 'preserved';
     const ok = !!option && el.getAttribute('aria-expanded')!=='true' && (optionMatches(selectedReact(el),rule,profile) || (!reactControl(el) && optionMatches(el.value || el.textContent,rule,profile)));
     if (!ok && applicantChanged()) return 'preserved';
     (input || ctrl).dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',code:'Escape',bubbles:true}));
     input?.blur();
-    if (!ok && input?.isConnected && !selectedReact(el) && input.value === query) setText(input,before);
+    if (!ok && current() && input?.isConnected && !selectedReact(el) && input.value === query) setText(input,before);
     return ok;
   }
-  function resumeTarget() {
-    const matches = [...document.querySelectorAll("input[type='file']")].filter(el => identifiers(el).some(id => /\b(resume|cv|curriculum vitae)\b/.test(id)) && !identifiers(el).some(id => /cover letter/.test(id)));
+  function resumeTarget(root) {
+    const matches = inventory(root).filter(item=>item.type==='file').map(item=>item.el).filter(el => identifiers(el).some(id => /\b(resume|cv|curriculum vitae)\b/.test(id)) && !identifiers(el).some(id => /cover letter/.test(id)));
     return matches.length === 1 ? {el:matches[0],wrapper:wrapper(matches[0])} : null;
   }
-  async function attachResume(resume) {
-    const target = resumeTarget();
+  async function attachResume(resume, root) {
+    const target = resumeTarget(root);
     if (!target) return {status:'no-target',message:'No unique résumé upload field found. Attach the file manually.'};
     if (target.el.files?.length || target.el.value || attachedText(target.wrapper)) return {status:'already-attached',message:'An existing attachment was preserved.'};
     if (!resume?.dataUrl || !resume?.metadata?.name) return {status:'failed',message:'Choose a résumé with a local file first.'};
@@ -213,7 +278,7 @@
       target.el.dispatchEvent(new Event('change',{bubbles:true}));
       for (let attempt=0; attempt<16; attempt++) {
         await pause(150);
-        const scope = target.wrapper?.isConnected ? target.wrapper : resumeTarget()?.wrapper, text = scope?.innerText || '';
+        const scope = target.wrapper?.isConnected ? target.wrapper : resumeTarget(root)?.wrapper, text = scope?.innerText || '';
         const alerts = [...(scope?.querySelectorAll("[role='alert'], .error, [class*='Error'], [class*='error']") || [])].filter(visible).map(el => el.textContent).join(' ');
         if (/failed|invalid|too large|unsupported|not (allowed|accepted)|error|unable/i.test(alerts)) return {status:'failed',filename,message:'The form reported an upload error. Review the page.'};
         if (text.includes(filename) && !/uploading|processing|please wait/i.test(text)) return {status:'accepted',filename,message:'The form displays this résumé attachment. Review it before submitting.'};
@@ -235,12 +300,39 @@
   }
   // Re-injecting the script must not let a second click race an existing run.
   const runtime = globalThis.__jobpilotAutofillRuntime ||= {running:false};
-  globalThis.__jobpilotRun = async ({action='inspect',profile={},resume=null}={}) => {
+  globalThis.__jobpilotRun = async ({action='inspect',profile={},resume=null,scopeId:expectedScope}={}) => {
     if (!['inspect','details','resume'].includes(action)) throw new Error('Unknown JobPilot action');
     const report = {action,status:'complete',warnings:[],filled:[],skipped:[],failed:[],required:[],resume:{status:'not-requested',message:''},provider:location.hostname.includes('greenhouse') ? 'Greenhouse' : location.hostname.includes('lever') ? 'Lever' : location.hostname.includes('ashby') ? 'Ashby' : 'Unsupported',pageUrl:location.href};
     if (!hosts.has(location.hostname) || location.protocol !== 'https:') { report.skipped.push({label:'Page',reason:'This frame is outside the supported application hosts'}); return report; }
     const warn = message => { if (!report.warnings.includes(message)) report.warnings.push(message); };
     if (runtime.running) { report.status='interrupted'; warn('Autofill is already running on this page. Wait for its report before retrying.'); return report; }
+    const {root,count} = discoverScope();
+    if (!root || (expectedScope !== undefined && scopeId(root)!==expectedScope)) {
+      report.status='interrupted';
+      warn(count>1
+        ? 'Several visible application forms match this job. Open the intended application in its own tab before autofilling or attaching a résumé.'
+        : 'A unique visible application form for this job could not be verified. Open the application form in its own tab, then inspect it again.');
+      return report;
+    }
+    const sameScope = () => location.href===report.pageUrl && discoverScope().root===root;
+    // React may give the replacement element a new id. A user edit also
+    // protects the same labelled control within that history row.
+    const edits = new Set(), editedLabels = new Set();
+    const editLabel = ({el,label,type}) => {
+      const section = historyContext(el,profile);
+      return JSON.stringify([section?.type,section?.index,norm(label),type]);
+    };
+    const edited = entry => edits.size>0 && (edits.has(fieldToken(entry,profile)) || editedLabels.has(editLabel(entry)));
+    const trackEdit = event => {
+      if (!event.isTrusted || !event.target?.matches?.(controlsSelector) || owner(event.target)!==root) return;
+      const entry = inventory(root).find(item=>item.el===event.target || item.el.contains(event.target));
+      if (entry) {
+        edits.add(fieldToken(entry,profile));
+        editedLabels.add(editLabel(entry));
+      }
+    };
+    const editEvents = ['beforeinput','input','change'];
+    if (action==='details') for (const event of editEvents) document.addEventListener(event,trackEdit,true);
     runtime.running=true;
     const outcomes = new Map(), attempts = new Map();
     const record = (token,kind,item,rule=null,retryable=false) => outcomes.set(token,{kind,item,rule,retryable});
@@ -249,12 +341,16 @@
         const deadline = Date.now()+20000;
         let quietSince=Date.now();
         while (Date.now() < deadline) {
-          if (location.href !== report.pageUrl) { report.status='interrupted'; warn('The application page changed. Review the fields already filled, then inspect the new page.'); break; }
-          const entries = inventory(warn);
+          if (!sameScope()) { report.status='interrupted'; warn('The application page changed. Review the fields already filled, then inspect the new page.'); break; }
+          const entries = inventory(root,warn);
           let pending;
           for (const entry of entries) {
             try {
               const token=fieldToken(entry,profile), previous=outcomes.get(token);
+              if (edited(entry)) {
+                record(token,'skipped',{label:entry.label,reason:'Your existing answer was preserved'});
+                continue;
+              }
               if (!previous || ((previous.kind==='filled' || previous.retryable) && !entry.answered && (attempts.get(token)||0)<2)) { pending={entry,token}; break; }
             } catch (_) { warn('A field could not be identified. Review the page.'); }
           }
@@ -267,10 +363,10 @@
           attempts.set(token,(attempts.get(token)||0)+1);
           try {
             // Resolve immediately before writing: React can replace any input.
-            const live=inventory(warn).filter(item => fieldToken(item,profile)===token);
-            if (live.length !== 1) { record(token,'failed',{label,reason:'This field changed or is ambiguous. Review it manually.'}); continue; }
+            const live=inventory(root,warn).filter(item => fieldToken(item,profile)===token);
+            if (live.length !== 1 || !sameScope()) { record(token,'failed',{label,reason:'This field changed or is ambiguous. Review it manually.'}); continue; }
             const {el}=live[0];
-            if (['radio','checkbox','choice','file','password'].includes(type)) { record(token,'skipped',{label,reason:type==='file' ? 'Use Attach résumé separately' : 'Answer this question yourself'}); continue; }
+            if (['radio','checkbox','choice','file','password'].includes(type)) { record(token,'skipped',{label,type,reason:type==='file' ? 'Use Attach résumé separately' : 'Answer this question yourself'}); continue; }
             if (answered(el)) { record(token,'skipped',{label,reason:'Your existing answer was preserved'}); continue; }
             if (combo(el) && String(el.value || '').trim()) { record(token,'skipped',{label,reason:'An existing dropdown search was preserved. Choose its option on the page.'}); continue; }
             const rule=ruleFor(el,profile);
@@ -280,27 +376,33 @@
               const option=exactOption([...el.options].filter(o => !placeholderOption(o)),rule,profile);
               if (option) { el.value=option.value; el.dispatchEvent(new Event('input',{bubbles:true})); el.dispatchEvent(new Event('change',{bubbles:true})); await pause(100); }
             } else if (type==='combobox') {
-              if (await fillCombo(el,rule,profile)==='preserved') { record(token,'skipped',{label,reason:'Your dropdown answer or search changed during autofill and was preserved.'}); continue; }
+              const current = () => sameScope() && el.isConnected && owner(el)===root
+                && applicantControl(el) && !edited(live[0]) && fieldToken(live[0],profile)===token;
+              if (await fillCombo(el,rule,profile,current)==='preserved') { record(token,'skipped',{label,reason:'Your dropdown answer or search changed during autofill and was preserved.'}); continue; }
             }
             else { setText(el,rule.value); await pause(100); }
-            const after=inventory(warn).filter(item => fieldToken(item,profile)===token);
+            const after=inventory(root,warn).filter(item => fieldToken(item,profile)===token);
             if (after.length===1 && acceptedValue(after[0].el,rule,profile)) record(token,'filled',{label,key:rule.key},rule);
             else record(token,'failed',{label,reason:'The form did not retain a valid, unambiguous match. Review this field.'},rule,!el.isConnected && after.length===1 && !after[0].answered);
           } catch (_) { record(token,'failed',{label,reason:'This control could not be filled. Other supported fields were still checked.'}); }
         }
         if (Date.now() >= deadline) { report.status='interrupted'; warn('The form kept changing or took too long. Review progress and retry remaining empty fields.'); }
-        const finalEntries=inventory(warn);
+        const finalEntries=inventory(root,warn);
         for (const [token,outcome] of outcomes) {
-          if (outcome.kind==='filled') {
+          if (edits.has(token)) record(token,'skipped',{label:outcome.item.label,reason:'Your existing answer was preserved'});
+          else if (outcome.kind==='filled') {
             const matches=finalEntries.filter(item => fieldToken(item,profile)===token);
             if (matches.length!==1 || !acceptedValue(matches[0].el,outcome.rule,profile)) record(token,'failed',{label:outcome.item.label,reason:'The form changed after filling this field. Review its current value.'});
           }
         }
-      } else if (action==='resume') report.resume=await attachResume(resume);
-      report.required=inventory(warn).filter(item => item.required && !item.answered).map(({label,type})=>({label,type}));
+      } else if (action==='resume') report.resume=await attachResume(resume,root);
+      report.required=inventory(root,warn).filter(item => item.required && !item.answered).map(({label,type})=>({label,type}));
     } catch (_) {
       report.status='interrupted'; warn('Autofill was interrupted. Review the preserved progress and inspect the form before retrying.');
-    } finally { runtime.running=false; }
+    } finally {
+      for (const event of editEvents) document.removeEventListener(event,trackEdit,true);
+      runtime.running=false;
+    }
     for (const outcome of outcomes.values()) report[outcome.kind].push(outcome.item);
     if (report.status==='complete' && (report.failed.length || report.warnings.length || report.resume.status==='failed')) report.status='partial';
     return report;

@@ -21,9 +21,26 @@ jobs:
           python -m pip install -e '.[dev]'
           python -m playwright install --with-deps chromium
           npm install --prefix "$RUNNER_TEMP/ui-audit" --no-save --no-package-lock axe-core@4.13.0
+          npm ci
+          npx playwright install --with-deps chromium
+      - name: Installed CLI and dashboard assets
+        run: |
+          python -m pip install --no-deps --target "$RUNNER_TEMP/installed" .
+          cd "$RUNNER_TEMP"
+          export PYTHONPATH="$RUNNER_TEMP/installed"
+          "$RUNNER_TEMP/installed/bin/jobpilot" queue --help
+          python - <<'PYTHON'
+          from pathlib import Path
+          from jobpilot.core import server
+          assert Path(server.__file__).is_relative_to(Path.cwd() / "installed")
+          assert server.DASHBOARD_PATH.is_file()
+          assert "querySelectorAll" in server._bookmarklet_js()
+          PYTHON
       - name: Python regressions
         run: PYTHONPATH="$(dirname "$PWD")" python -m pytest tests/ -q
-      - name: Swipe action regressions
-        run: node --test tests/swipe_actions.test.cjs
+      - name: Extension and swipe regressions
+        run: node --test extension/tests/*.test.mjs tests/swipe_actions.test.cjs
       - name: Browser and accessibility checks
         run: python scripts/check_ui.py --axe "$RUNNER_TEMP/ui-audit/node_modules/axe-core/axe.min.js"
+      - name: Standalone app acceptance and accessibility
+        run: python scripts/check_product.py

@@ -62,16 +62,27 @@ function frameFailure(frameId, error) {
   };
 }
 
-export async function runCurrentAction(action, profile, resume = null, {expectedUrl = '', onProgress} = {}) {
-  if (!["inspect", "details", "resume"].includes(action)) throw new Error("Unknown application action");
+export async function applicationTarget(expectedUrl = '') {
   const {tab, url} = await activePage();
   if (url.protocol !== "https:" || !SUPPORTED_HOSTS.has(url.hostname)) {
     throw new Error("Autofill supports Greenhouse, Lever, and Ashby application hosts. You can still capture and track this job.");
   }
-  if (action === "resume" && !resume?.dataUrl) throw new Error("Choose a résumé with a local file first.");
   if (expectedUrl && normalizeJobUrl(expectedUrl).identity !== normalizeJobUrl(url.href).identity) {
     throw new Error("The current tab is a different job from your saved draft. Capture this tab before filling or attaching a résumé.");
   }
+  return {tab, url};
+}
+
+export async function runCurrentAction(action, profile, resume = null, {expectedUrl = '', attachmentTarget, onProgress} = {}) {
+  if (!["inspect", "details", "resume"].includes(action)) throw new Error("Unknown application action");
+  const {tab, url} = await applicationTarget(expectedUrl);
+  if (action === "resume" && attachmentTarget && (
+    tab.id !== attachmentTarget.tabId ||
+    normalizeJobUrl(url.href).identity !== normalizeJobUrl(attachmentTarget.url).identity
+  )) {
+    throw new Error("The tab or job changed. Open Attach résumé again on the intended application.");
+  }
+  if (action === "resume" && !resume?.dataUrl) throw new Error("Choose a résumé with a local file first.");
   const report = {pageUrl: url.href, frames: [], status: 'running', warnings: []};
   let discovered;
   try {
@@ -79,22 +90,7 @@ export async function runCurrentAction(action, profile, resume = null, {expected
     // Discover scope without sending profile data or file bytes. Chrome omits
     // inaccessible third-party frames from allFrames results (e.g. CAPTCHA).
     discovered = await chrome.scripting.executeScript({target: {tabId: tab.id, allFrames: true}, func: () => {
-      const visible = el => {
-        if (!el?.getClientRects().length) return false;
-        for (let node = el; node?.nodeType === 1; node = node.parentElement) {
-          const style = getComputedStyle(node);
-          if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return false;
-        }
-        return true;
-      };
-      const hasForm = [...document.querySelectorAll("input, textarea, select, [role='combobox']")].some(el => {
-        if (el.disabled || ['hidden', 'search', 'submit', 'button', 'reset', 'password'].includes(el.type)) return false;
-        const shown = visible(el) || el.type === 'file' && visible(el.closest('.file-upload, .field, [class*="FileUpload"]') || el.parentElement);
-        return shown && (el.closest('form, [role="form"], #application-form')
-          || /first.?name|last.?name|email|resume|application/i.test([el.name, el.id, el.getAttribute('aria-label')].join(' ')));
-      });
-      return {pageUrl: location.href, hasForm, isTop: window === top,
-        visibleEmbeds: window === top ? [...document.querySelectorAll('iframe')].filter(visible).map(frame => frame.src).filter(Boolean) : []};
+      return globalThis.__jobpilotDiscover();
     }, args: [{probe: 'jobpilot-frames'}]});
   } catch (error) {
     report.frames.push(frameFailure(0, error));
@@ -117,7 +113,7 @@ export async function runCurrentAction(action, profile, resume = null, {expected
   let targets = frames.filter(frame => identity(frame.result.pageUrl) === expectedIdentity);
   let ambiguous = false;
   if (action !== 'inspect') {
-    ambiguous = candidates.length > 1;
+    ambiguous = candidates.length > 1 || candidates.some(frame => frame.result.ambiguous);
     if (!candidates.length || ambiguous) {
       report.status = 'interrupted';
       report.warnings.push(ambiguous
@@ -164,7 +160,7 @@ export async function runCurrentAction(action, profile, resume = null, {expected
       }, args: [{action: action === 'inspect' || ambiguous || !candidates.length ? 'inspect' : action,
         profile: action === 'details' && !ambiguous && candidates.length ? profile : {},
         resume: action === "resume" && !ambiguous && candidates.length ? resume : null,
-        expectedIdentity: normalizeJobUrl(url.href).identity, expectedPageUrl: url.href}]});
+        scopeId: frame.result.scopeId, expectedIdentity: normalizeJobUrl(url.href).identity, expectedPageUrl: url.href}]});
       const result = results?.find(item => item.result && typeof item.result === 'object');
       report.frames.push(result ? {frameId: result.frameId ?? frame.frameId, ...result.result}
         : frameFailure(frame.frameId, 'No document result'));

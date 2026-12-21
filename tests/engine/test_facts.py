@@ -92,6 +92,20 @@ def test_travel_takes_the_top_of_a_range():
 
 
 @pytest.mark.parametrize(
+    "description",
+    (
+        "Travel: 10%-40%",
+        "Travel: 10% to 40%",
+        "Travel: 10-40%",
+        "10% – 40% travel required.",
+        "10%-40% travel required.",
+    ),
+)
+def test_travel_reads_both_endpoints(description):
+    assert travel_percent(description) == 40
+
+
+@pytest.mark.parametrize(
     ("compensation", "top"),
     [
         ("$140K – $200K • Offers Equity", 200_000),

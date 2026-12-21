@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import uvicorn
 from jobpilot.core import server as core
 from jobpilot.core.profile_store import UserProfile
+from jobpilot.core.queue_builder import QueueJob
 from jobpilot.gigs import server as gigs
 
 profile = UserProfile(
@@ -15,9 +16,27 @@ profile = UserProfile(
 )
 core.get_profile_store = lambda: SimpleNamespace(load=lambda: profile)
 core.reconcile_queue_with_tracker = lambda: (0, 0)
-core.load_queue = lambda: []
+queue = []
+core.load_queue = lambda: list(queue)
+core.build_queue = lambda **kwargs: [
+    QueueJob(
+        "test-role",
+        "Fixture Company",
+        "Support Engineer",
+        "https://example.test/jobs/123",
+        "Remote",
+        "ashby",
+        "tech",
+        88,
+        ["support"],
+    )
+]
+core.save_queue = lambda jobs: queue.extend(jobs)
 core.get_application_tracker = lambda: SimpleNamespace(
-    get_recent=lambda **kwargs: [], get_stats=lambda: {}, get_status_counts=lambda: {}
+    get_recent=lambda **kwargs: [],
+    get_stats=lambda: {},
+    get_status_counts=lambda: {},
+    close=lambda: None,
 )
 card = {
     "id": "demo",
@@ -43,7 +62,7 @@ gigs.swipe.card = lambda gig: card
 
 def slow_decision(*args):
     time.sleep(6)
-    return "sent"
+    return "saved"
 
 
 gigs.swipe.record_decision = slow_decision

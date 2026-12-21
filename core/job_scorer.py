@@ -302,7 +302,9 @@ class JobScorer:
 
     @staticmethod
     def _score_work_auth(
-        authorized_to_work: bool, requires_sponsorship: bool, raw_text: str
+        authorized_to_work: bool | None,
+        requires_sponsorship: bool | None,
+        raw_text: str,
     ) -> tuple[int, str]:
         lowered = raw_text.lower()
         mentions_auth = (
@@ -320,7 +322,7 @@ class JobScorer:
 
         if mentions_no_sponsorship and requires_sponsorship:
             return 0, "Posting requires work authorization without sponsorship."
-        if mentions_auth and not authorized_to_work:
+        if mentions_auth and authorized_to_work is False:
             return (
                 2,
                 "Posting mentions work authorization and profile is not authorized.",

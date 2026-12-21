@@ -30,7 +30,7 @@ from jobpilot.engine.domain.posting import Posting, Workplace
 from jobpilot.engine.domain.settings import Remote, Settings
 
 SCREEN = "screen"
-SCREEN_VERSION = "screen/1"
+SCREEN_VERSION = "screen/2"
 
 
 class Outcome(StrEnum):

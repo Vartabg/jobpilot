@@ -73,7 +73,12 @@ def _fetch_json(board: Board, url: str) -> Any:
 
 
 def fetch_board(board: Board) -> list[Listing]:
-    """Fetch and normalize one board; raises SourceError with a safe message."""
+    """Return usable postings for callers looking up an individual role."""
+    jobs, _ = _fetch_inventory(board)
+    return jobs
+
+
+def _fetch_inventory(board: Board) -> tuple[list[Listing], int]:
     try:
         payload = _fetch_json(board, _board_url(board))
     except SourceError:
@@ -97,7 +102,7 @@ def scan_boards(boards: list[Board]) -> SearchResult:
     sources: list[SourceResult] = []
     for board in boards:
         try:
-            found = fetch_board(board)
+            found, omitted = _fetch_inventory(board)
         except SourceError as exc:
             sources.append(
                 SourceResult(
@@ -116,7 +121,18 @@ def scan_boards(boards: list[Board]) -> SearchResult:
             )
         else:
             jobs.extend(found)
+            error = (
+                f"Incomplete board response ({omitted} malformed postings). "
+                "Availability for missing jobs was left unchanged."
+                if omitted
+                else ""
+            )
             sources.append(
-                SourceResult(provider=board.provider, slug=board.slug, count=len(found))
+                SourceResult(
+                    provider=board.provider,
+                    slug=board.slug,
+                    count=len(found),
+                    error=error,
+                )
             )
     return SearchResult(jobs=jobs, sources=sources)

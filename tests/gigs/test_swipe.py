@@ -75,7 +75,7 @@ def client(monkeypatch, tmp_path):
     monkeypatch.setattr(
         swipe,
         "record_decision",
-        lambda gig, action, reason="": recorded.append((gig.id, action)) or "sent",
+        lambda gig, action, reason="": recorded.append((gig.id, action)) or "saved",
     )
     monkeypatch.setattr(swipe, "undo_decision", lambda gig: undone.append(gig.id))
     server._GIGS.clear()
@@ -110,7 +110,7 @@ def test_decision_records_and_keeps_gig_for_undo(client):
     r = client.post("/api/decision", json={"id": "hn-1", "action": "apply"})
     assert r.status_code == 200
     body = r.json()
-    assert body["ok"] is True and body["status"] == "sent"
+    assert body["ok"] is True and body["status"] == "saved"
     assert client._recorded == [("hn-1", "apply")]
     # gig is kept in the session so it can be undone
     u = client.post("/api/undo", json={"id": "hn-1"})
@@ -152,13 +152,17 @@ def _seed_pipeline_with_new(gig_id: str):
     )
 
 
-def test_apply_swipe_persists_sent_to_pipeline():
+@pytest.mark.parametrize("target", ["mailto:jobs@example.test", "https://post.test/1"])
+def test_apply_swipe_saves_intent_even_if_posting_never_opens(target):
     from jobpilot.gigs.core import pipeline, swipe
 
     _seed_pipeline_with_new("sw-apply")
-    assert swipe.record_decision(_gig(id="sw-apply"), "apply") == "sent"
+    assert (
+        swipe.record_decision(_gig(id="sw-apply", apply_url=target), "apply") == "saved"
+    )
     rows = {r.gig_id: r for r in pipeline.parse()}
-    assert rows["sw-apply"].status == "sent"  # not silently reverted to 'new'
+    assert rows["sw-apply"].status == "saved"
+    assert pipeline.followups_due(list(rows.values()), days=0) == []
 
 
 def test_pass_swipe_persists_passed_with_reason():
@@ -185,3 +189,33 @@ def test_refused_write_raises_and_does_not_mark_seen(monkeypatch):
     with pytest.raises(RuntimeError):
         swipe.record_decision(_gig(id="sw-refused"), "apply")
     assert seen == []  # a refused write must not mark the gig seen (would lose it)
+
+
+def test_refused_undo_preserves_pipeline_and_seen_state(monkeypatch):
+    from jobpilot.gigs.core import pipeline
+
+    _seed_pipeline_with_new("sw-undo")
+    gig = _gig(id="sw-undo")
+    swipe.record_decision(gig, "apply")
+    unseen = []
+    monkeypatch.setattr(swipe, "unmark_seen", unseen.extend)
+    monkeypatch.setattr(server, "_GIGS", {gig.id: gig})
+    from jobpilot.core import config
+
+    monkeypatch.setattr(config, "SERVER_AUTH_TOKEN", "fixture-only")
+    with TestClient(server.app, headers={"X-JobPilot-Token": "fixture-only"}) as api:
+        with monkeypatch.context() as refused:
+            refused.setattr(
+                pipeline,
+                "write",
+                lambda *a, **k: pipeline.WriteResult(
+                    pipeline.PIPELINE_PATH, refused=True
+                ),
+            )
+            response = api.post("/api/undo", json={"id": gig.id})
+            assert response.status_code == 503 and not response.json()["ok"]
+            assert unseen == []
+            assert pipeline.parse()[0].status == "saved"
+        assert api.post("/api/undo", json={"id": gig.id}).status_code == 200
+        assert pipeline.parse()[0].status == "new"
+        assert unseen == [gig.id]

@@ -216,7 +216,8 @@ class TestOtherRules:
         )
         assert [check.rule for check in result.failures] == ["company"]
 
-    def test_pay_floor_and_travel_limit(self):
+    @pytest.mark.parametrize("travel", ["Up to 50% travel.", "Travel: 10%-40%."])
+    def test_pay_floor_and_travel_limit(self, travel):
         strict = Settings(
             rules=Rules(
                 location=LocationRules(remote=Remote.ANYWHERE),
@@ -228,7 +229,7 @@ class TestOtherRules:
             posting(
                 workplace=Workplace.REMOTE,
                 compensation="$90K – $120K",
-                description="Up to 50% travel.",
+                description=travel,
             ),
             strict,
         )

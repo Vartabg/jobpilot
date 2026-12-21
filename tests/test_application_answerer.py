@@ -13,14 +13,6 @@ from jobpilot.core.application_answerer import (
 )
 from jobpilot.core.profile_store import UserProfile
 
-# Some tests exercise the fallback drafter against the user's real account bank
-# (data/true_accounts.json), which is gitignored personal data. Skip those cleanly
-# when it is absent (e.g. a fresh clone) so the suite stays green without it.
-requires_personal_data = pytest.mark.skipif(
-    not TRUE_ACCOUNTS_PATH.exists(),
-    reason="requires local data/true_accounts.json (gitignored personal data)",
-)
-
 
 class DummyProfileStore:
     def load(self) -> UserProfile:
@@ -41,11 +33,47 @@ class EmptyProfileStore:
         return UserProfile()
 
 
-def _answerer() -> ApplicationAnswerer:
+@pytest.fixture
+def answerer(tmp_path: Path) -> ApplicationAnswerer:
+    # Keep the same drafting checks available on a clean checkout and CI.
+    accounts = TRUE_ACCOUNTS_PATH
+    if not accounts.exists():
+        accounts = _write_accounts(
+            tmp_path,
+            {
+                "accounts": [
+                    {
+                        "id": "jobpilot",
+                        "title": "JobPilot",
+                        "summary": "I tested browser automation with Playwright.",
+                        "skills": [
+                            "browser automation",
+                            "agentic workflows",
+                            "workflow tooling",
+                        ],
+                        "tags": ["headline", "ai"],
+                    },
+                    {
+                        "id": "view-field-service",
+                        "title": "View field service work",
+                        "summary": "I tested equipment on site and documented failures.",
+                        "skills": [
+                            "client travel",
+                            "deployment",
+                            "production debugging",
+                        ],
+                        "tags": ["field-primary"],
+                    },
+                    {
+                        "id": "other",
+                        "title": "Unrelated example",
+                        "summary": "I sorted books.",
+                    },
+                ]
+            },
+        )
     return ApplicationAnswerer(
-        profile_store=DummyProfileStore(),
-        accounts_path=TRUE_ACCOUNTS_PATH,
-        use_bro=False,
+        profile_store=DummyProfileStore(), accounts_path=accounts, use_bro=False
     )
 
 
@@ -55,10 +83,9 @@ def _write_accounts(tmp_path: Path, payload: dict) -> Path:
     return path
 
 
-@requires_personal_data
-def test_drafts_why_answer_from_true_accounts():
+def test_drafts_why_answer_from_true_accounts(answerer):
     jd = "Build agentic workflows, partner with clients, travel, demo progress, and turn feedback into product improvements."
-    draft = _answerer().draft(
+    draft = answerer.draft(
         "Why are you interested in this role?",
         jd_text=jd,
         company="titan-ai",
@@ -72,9 +99,8 @@ def test_drafts_why_answer_from_true_accounts():
     assert draft.source == "fallback"
 
 
-@requires_personal_data
-def test_browser_automation_question_uses_jobpilot_account():
-    draft = _answerer().draft(
+def test_browser_automation_question_uses_jobpilot_account(answerer):
+    draft = answerer.draft(
         "Describe your experience with browser automation.",
         jd_text="This role uses browser automation, integrations, and workflow tooling.",
         company="example-ai",
@@ -86,9 +112,8 @@ def test_browser_automation_question_uses_jobpilot_account():
     assert "paid users" not in draft.answer.lower()
 
 
-@requires_personal_data
-def test_account_selection_prioritizes_field_work_for_forward_deployed_roles():
-    accounts = _answerer().select_accounts(
+def test_account_selection_prioritizes_field_work_for_forward_deployed_roles(answerer):
+    accounts = answerer.select_accounts(
         "Tell us about your customer-facing experience.",
         jd_text="Client travel, deployment, customer feedback, and production debugging.",
         company="titan-ai",
@@ -231,3 +256,27 @@ def test_module_contains_no_author_identity():
         assert fragment.lower() not in source.lower(), (
             f"author literal {fragment!r} still in module"
         )
+
+
+def test_blank_authorization_is_not_a_claim_in_generated_materials(answerer):
+    from jobpilot.core.job_scorer import JobScorer
+    from jobpilot.core.resume_tailor import ResumeTailor
+
+    prompt = answerer._build_prompt(
+        "Can you work here?",
+        profile=UserProfile(),
+        accounts=[],
+        jd_text="",
+        company="Example",
+        title="Engineer",
+        max_words=100,
+    )
+    assert "US work authorized: unknown" in prompt
+    assert "Requires sponsorship: unknown" in prompt
+    assert "without sponsorship" not in ResumeTailor._work_auth_line(
+        UserProfile(authorized_to_work=True)
+    )
+    _, risk = JobScorer._score_work_auth(
+        None, None, "Must be authorized to work in the US"
+    )
+    assert not risk

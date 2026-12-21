@@ -73,7 +73,7 @@ class BoardTarget:
 
 @dataclass(frozen=True)
 class BoardResult:
-    """Everything one board fetch returned. ``error`` means the fetch failed."""
+    """Usable results from one fetch. ``error`` means inventory is incomplete."""
 
     target: BoardTarget
     postings: tuple[Posting, ...] = ()

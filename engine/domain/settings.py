@@ -36,8 +36,8 @@ class Profile:
     phone: str = ""
     city: str = ""
     links: Mapping[str, str] = field(default_factory=dict)
-    work_authorized: bool = True
-    needs_sponsorship: bool = False
+    work_authorized: bool | None = None
+    needs_sponsorship: bool | None = None
     languages: tuple[str, ...] = ()
     education: tuple[str, ...] = ()
 
@@ -136,12 +136,16 @@ class _Table:
         return value.strip()
 
     def flag(self, key: str, default: bool) -> bool:
+        value = self.optional_flag(key)
+        return default if value is None else value
+
+    def optional_flag(self, key: str) -> bool | None:
         value = self._get(key)
         if value is None:
-            return default
+            return None
         if not isinstance(value, bool):
             self.problems.append(f"{self._where(key)} must be true or false")
-            return default
+            return None
         return value
 
     def whole(self, key: str, default: int, low: int, high: int) -> int:
@@ -234,8 +238,8 @@ def parse_settings(data: Mapping[str, Any]) -> tuple[Settings, list[str]]:
         phone=profile_table.text("phone"),
         city=profile_table.text("city"),
         links=profile_table.labels("links"),
-        work_authorized=profile_table.flag("work_authorized", True),
-        needs_sponsorship=profile_table.flag("needs_sponsorship", False),
+        work_authorized=profile_table.optional_flag("work_authorized"),
+        needs_sponsorship=profile_table.optional_flag("needs_sponsorship"),
         languages=profile_table.texts("languages"),
         education=profile_table.texts("education"),
     )

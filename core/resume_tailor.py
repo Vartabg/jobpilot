@@ -630,7 +630,7 @@ class ResumeTailor:
 
     @staticmethod
     def _work_auth_line(profile: UserProfile) -> str:
-        if profile.authorized_to_work and not profile.requires_sponsorship:
+        if profile.authorized_to_work and profile.requires_sponsorship is False:
             return "Authorized to work in the United States without sponsorship."
         if profile.requires_sponsorship:
             return (

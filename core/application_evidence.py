@@ -7,7 +7,12 @@ import re
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from urllib.parse import urlparse, urlunparse
+
+from jobpilot.core.application_tracker import (
+    application_role_key,
+    is_role_placeholder,
+    normalize_role_label,
+)
 
 
 class EvidenceSourceError(RuntimeError):
@@ -21,34 +26,6 @@ class EvidenceRecord:
     url: str = ""
     status: str = "started"
     source: str = "tracker"
-
-
-def _norm_text(value: str) -> str:
-    return re.sub(r"[^a-z0-9]+", " ", str(value or "").lower()).strip()
-
-
-def _norm_url(value: str) -> str:
-    if not value:
-        return ""
-    parsed = urlparse(value)
-    return urlunparse(
-        (
-            parsed.scheme.lower(),
-            parsed.netloc.lower(),
-            parsed.path.rstrip("/"),
-            "",
-            "",
-            "",
-        )
-    )
-
-
-def _same_role(left: str, right: str) -> bool:
-    left_n = _norm_text(left)
-    right_n = _norm_text(right)
-    if not left_n or not right_n:
-        return False
-    return left_n == right_n or left_n in right_n or right_n in left_n
 
 
 class ApplicationEvidenceIndex:
@@ -190,17 +167,27 @@ class ApplicationEvidenceIndex:
             )
 
     def match(self, company: str, title: str, url: str) -> EvidenceRecord | None:
-        url_n = _norm_url(url)
-        if url_n:
+        key = application_role_key(url)
+        if key:
             for record in self.records:
-                if record.url and _norm_url(record.url) == url_n:
+                if application_role_key(record.url) == key:
                     return record
 
-        company_n = _norm_text(company)
-        if not company_n:
+        company_label = normalize_role_label(company)
+        title_label = normalize_role_label(title)
+        if not company_label or not title_label:
             return None
-        for record in self.records:
-            same_company = _norm_text(record.company) == company_n
-            if same_company and _same_role(record.title, title):
-                return record
+        matches = [
+            record
+            for record in self.records
+            if normalize_role_label(record.company) == company_label
+            and normalize_role_label(record.title) == title_label
+        ]
+        if len(matches) != 1:
+            return None
+        match = matches[0]
+        if is_role_placeholder(url) and application_role_key(match.url):
+            return match
+        if is_role_placeholder(match.url) and (key or is_role_placeholder(url)):
+            return match
         return None

@@ -10,6 +10,14 @@ The agent sources, scores, and drafts tailored answers plus a resume from verifi
 The human pastes those into their own browser and clicks Submit.
 No automated browser ever fills or submits the live application form.
 
+## Existing installations
+
+- Run `jobpilot apply JOB_ID` for the role link and manual instructions. Add `--show-contact` only in a private terminal to print contact details for copying. Record an application only after the employer confirms it.
+- `jobpilot start` observes applications in every mode. It cannot attach files, answer questions or advance the page. Leaving a tab leaves the outcome unconfirmed.
+- Start `jobpilot serve` and open its private link. Replace older Fill Button bookmarks from the install page. Old bookmarks retain their original code and embedded profile. The current version fills empty contact fields only.
+- GigPilot saves an Apply swipe to the pipeline. Change the status to `sent` only after actually sending the message. Job applications still require employer confirmation.
+- Earlier records with a missing job identifier need manual review. Keep the original evidence and confirm the requisition before updating a historical row.
+
 ## Why (the spam-flag learning)
 
 On 2026-06-08 a Comfy (Ashby) application was filled and the submit driven by a Playwright-controlled
@@ -58,7 +66,7 @@ Before drafting an application, separate the posting's required qualifications f
 |------|---------|
 | `scripts/make_paste_sheet.py` | answers markdown → human `PASTE_SHEET.txt` (no browser) |
 | `data/answers/<company>/<role>.md` | the drafted, approved answers (single source of truth) |
-| `core/form_filler.py` | the generalized field-mapping implementation (the one-off fill drivers that preceded the paste flow were retired; the technique lives here) |
+| `core/form_filler.py` | compatibility entry points that refuse automated browser filling and submission |
 
 ## Answers file format
 

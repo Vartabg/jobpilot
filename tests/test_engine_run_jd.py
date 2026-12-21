@@ -3,7 +3,7 @@ Tests for core/engine_run.py — JD parsing wired into the watch loop.
 
 Regression tests for the dead-feature bug where the watch loop created a
 ``JDParser`` but never called it, so ``parsed_jd`` stayed ``None`` forever:
-the fit score always computed 0, cover-letter generation never triggered,
+the fit score always computed 0,
 and contextual answer matching (``match_with_context``) was never reached.
 """
 
@@ -223,7 +223,7 @@ def mock_scorer():
     return scorer
 
 
-async def _run_one_iteration(engine, *, app_page=None, scorer=None):
+async def _run_one_iteration(engine, *, app_page=None, scorer=None, iterations=1):
     """Run a single watch-loop iteration against the mocked engine.
 
     ``asyncio.sleep`` is patched to raise ``KeyboardInterrupt`` so the
@@ -239,7 +239,6 @@ async def _run_one_iteration(engine, *, app_page=None, scorer=None):
         patch("jobpilot.core.engine_run.JobScorer", return_value=scorer),
         patch("jobpilot.core.engine_run._load_session", return_value=None),
         patch("jobpilot.core.engine_run._save_session"),
-        patch("jobpilot.core.engine_run._clear_session"),
         patch("jobpilot.core.engine_run.get_pending_commands", return_value=[]),
         patch(
             "jobpilot.core.engine.get_health",
@@ -247,7 +246,7 @@ async def _run_one_iteration(engine, *, app_page=None, scorer=None):
         ),
         patch(
             "jobpilot.core.engine_run.asyncio.sleep",
-            new=AsyncMock(side_effect=KeyboardInterrupt),
+            new=AsyncMock(side_effect=[None] * (iterations - 1) + [KeyboardInterrupt]),
         ),
     ):
         await run_watch_loop(engine, watch=True)
@@ -289,14 +288,22 @@ class TestWatchLoopParsesJD:
         assert chat_parsed_jd is parsed_jd
 
     @pytest.mark.asyncio
-    async def test_parsed_jd_threads_into_uploads_and_answers(
+    @pytest.mark.parametrize("mode", list(AutonomyMode))
+    async def test_parsed_jd_informs_suggestions_without_form_writes(
         self,
+        mode,
         engine,
         mock_question_matcher,
         mock_scorer,
     ):
-        """With form fields present, parsed_jd must reach upload_files and
-        the contextual answer matcher (match_with_context)."""
+        engine.autonomy_config = AutonomyConfig(mode=mode)
+        engine.auto_advance = AsyncMock()
+        engine.overlay.get_pending_action.return_value = {
+            "action": "approve",
+            "index": 0,
+        }
+        mock_question_matcher.match_with_context.return_value.answer = "Example"
+        mock_question_matcher.match_with_context.return_value.confidence = 1.0
         engine.upload_files = AsyncMock()
         engine.fill_field = AsyncMock(return_value=True)
         question_field = FakeFormField()
@@ -304,10 +311,10 @@ class TestWatchLoopParsesJD:
 
         await _run_one_iteration(engine, app_page=app_page, scorer=mock_scorer)
 
-        engine.upload_files.assert_awaited_once()
-        uploaded_jd = engine.upload_files.call_args[0][2]
-        assert uploaded_jd is not None
-        assert uploaded_jd.raw_text.strip() == JD_TEXT.strip()
+        engine.upload_files.assert_not_awaited()
+        engine.fill_field.assert_not_awaited()
+        engine.auto_advance.assert_not_awaited()
+        engine.overlay.show_suggestions.assert_awaited_once()
 
         mock_question_matcher.match_with_context.assert_called_once()
         label, jd_summary = mock_question_matcher.match_with_context.call_args[0]
@@ -352,3 +359,37 @@ class TestWatchLoopParsesJD:
 
         mock_scorer.score_parsed_jd.assert_not_called()
         assert not hasattr(info, "fit_score")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "exit_title",
+    ["Unable to submit application", "Thank you for applying", "Another tab"],
+)
+@pytest.mark.parametrize("prior", [None, "submitted", "interview"])
+async def test_page_transitions_are_never_submission_evidence(
+    engine, tmp_path, exit_title, prior, mock_scorer
+):
+    from jobpilot.core.application_tracker import ApplicationTracker
+
+    tracker = engine.app_tracker = ApplicationTracker(tmp_path)
+    if prior:
+        tracker.log_application(
+            "Original employer", "Original job", JOB_URL, status=prior
+        )
+    info = FakePageInfo()
+    departed = FakePageInfo(
+        url="https://example.test/", title=exit_title, is_job_application=False
+    )
+    engine.bridge.get_page_info.side_effect = [info, info, departed]
+    await _run_one_iteration(engine, scorer=mock_scorer, iterations=2)
+    reopened = ApplicationTracker(tmp_path)
+    try:
+        (row,) = reopened.get_recent()
+        assert row.status == (prior or "started")
+        if prior:
+            assert (row.company, row.job_title) == ("Original employer", "Original job")
+        engine.action_recorder.record_application_submitted.assert_not_called()
+        engine.action_recorder.record_application_abandoned.assert_not_called()
+    finally:
+        reopened.close()

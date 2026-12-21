@@ -88,21 +88,25 @@ def create_app(root: Path, on_quit=None) -> FastAPI:
             )
         result = scan_boards(p.boards)
         matches = [j for j in result.jobs if relevant(p, j)]
-        store.save_jobs(matches)
+        saved = store.jobs()
+        saved_nonmatches = {j.id for j in saved} - {j.id for j in matches}
+        updates = list(matches)
+        updates.extend(j for j in result.jobs if j.id in saved_nonmatches)
         # Absence only means unavailable when that exact source completed successfully.
         successes = {(s.provider, s.slug) for s in result.sources if not s.error}
         live_ids = {j.id for j in result.jobs}
-        for old in store.jobs():
-            if (old.provider, old.board) in successes and old.id not in live_ids:
-                store.save_jobs(
-                    [
-                        Listing.model_validate(
-                            old.model_dump(
-                                exclude={"status", "note", "follow_up", "fit"}
-                            )
-                        ).model_copy(update={"available": False})
-                    ]
+        for old in saved:
+            if (
+                old.available
+                and (old.provider, old.board) in successes
+                and old.id not in live_ids
+            ):
+                updates.append(
+                    Listing.model_validate(
+                        old.model_dump(exclude={"status", "note", "follow_up", "fit"})
+                    ).model_copy(update={"available": False})
                 )
+        store.save_jobs(updates)
         return {
             "found": len(matches),
             "sources": result.sources,
@@ -155,7 +159,7 @@ def create_app(root: Path, on_quit=None) -> FastAPI:
             store.save_jobs([live])
             job = store.job(job_id)
         try:
-            return store.save_draft(prepare(store.profile(), job))
+            return store.save_generated_draft(prepare(store.profile(), job))
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from None
 

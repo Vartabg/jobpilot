@@ -8,7 +8,8 @@ For each board that answers:
 - a role that this board listed before but no longer does gets a ``closed``
   event, if nothing has happened past the decision stage.
 
-A board that fails to answer changes nothing, so an outage never closes roles.
+A board that fails to answer changes nothing. Partial results are screened,
+but only a complete result can close missing roles.
 """
 
 from __future__ import annotations
@@ -65,7 +66,6 @@ def refresh(
         result = boards.fetch(target)
         if result.error:
             report.failed_boards.append(f"{target.name}: {result.error}")
-            continue
         seen: set[str] = set()
         for posting in result.postings:
             report.postings += 1
@@ -113,7 +113,8 @@ def refresh(
                 report.failed += 1
             report.failures_by_rule.update(check.rule for check in screening.failures)
             report.unknowns_by_rule.update(check.rule for check in screening.unknowns)
-        report.closed += _close_missing(ledger, target, seen, now)
+        if not result.error:
+            report.closed += _close_missing(ledger, target, seen, now)
     return report
 
 

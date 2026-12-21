@@ -215,3 +215,25 @@ test("manual job capture remains available without invoking autofill", async () 
   assert.equal(calls[0].files, undefined);
   assert.equal(calls[0].args, undefined, "job capture sends no profile or resume to the page");
 });
+
+
+test("ambiguous single-frame probes only receive public inspection", async () => {
+  const payloads = [];
+  chrome.scripting.executeScript = async request => {
+    if (request.files) return [];
+    const payload = request.args[0];
+    if (payload.probe) return [metadata(0,true,{ambiguous:true})];
+    payloads.push(payload);
+    return [{frameId:0,result:{status:'complete',filled:[]}}];
+  };
+  for (const action of ['details','resume']) {
+    const result = await runCurrentAction(action,{first_name:'Test'},{dataUrl:'fixture'});
+    assert.equal(result.status,'interrupted');
+  }
+  assert.equal(payloads.length,2);
+  for (const payload of payloads) {
+    assert.equal(payload.action,'inspect');
+    assert.deepEqual(payload.profile,{});
+    assert.equal(payload.resume,null);
+  }
+});

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import AxeBuilder from "@axe-core/playwright";
 import { createServer } from "node:http";
 import { mkdir, readFile } from "node:fs/promises";
 import { before, after, test } from "node:test";
@@ -102,9 +103,16 @@ async function workspace(run, { width = 400, seed = null } = {}) {
   finally { await context.close(); }
 }
 
+async function expandMore(page) {
+  const disclosure = page.locator('#more');
+  if (!await disclosure.evaluate(node=>node.open)) await disclosure.locator('> summary').click();
+  await expect(page.locator('[role=tablist]')).toBeVisible();
+}
+
 test("profile edits persist and an unanswered work-authorization question remains unknown", async () => {
   await workspace(async page => {
     await expect(page.locator('#extension-version')).toHaveText(` ${manifest.version}`);
+    await expandMore(page);
     await page.locator('[data-tab="profile"]').click();
     await page.locator('[name="first_name"]').fill("Alex");
     await page.locator('[name="last_name"]').fill("Example");
@@ -117,6 +125,7 @@ test("profile edits persist and an unanswered work-authorization question remain
     await expect(page.locator("#notice")).toContainText(/saved/i);
     await page.reload();
     await expect(page.locator('#extension-version')).toHaveText(` ${manifest.version}`);
+    await expandMore(page);
     await page.locator('[data-tab="profile"]').click();
     await expect(page.locator('[name="email"]')).toHaveValue("alex@example.org");
     await expect(page.locator('[name="preferred_name"]')).toHaveValue("Lex");
@@ -130,6 +139,7 @@ test("profile edits persist and an unanswered work-authorization question remain
 
 test("first-use seeded PDF enters real local IndexedDB and edited details survive restart", async () => {
   await workspace(async page => {
+    await expandMore(page);
     await page.locator('[data-tab="profile"]').click();
     await expect(page.locator('[name="email"]')).toHaveValue("seeded@example.org");
     await expect(page.locator("#resume-library")).toContainText("Seeded-Resume.pdf");
@@ -145,6 +155,7 @@ test("first-use seeded PDF enters real local IndexedDB and edited details surviv
     await page.locator("#save-profile").click();
     await expect(page.locator("#resume-upload")).toBeEnabled();
     await page.reload();
+    await expandMore(page);
     await page.locator('[data-tab="profile"]').click();
     await expect(page.locator('[name="email"]')).toHaveValue("edited@example.org");
     await expect(page.locator("#resume-library")).toContainText("Seeded-Resume.pdf");
@@ -154,6 +165,7 @@ test("first-use seeded PDF enters real local IndexedDB and edited details surviv
 
 test("saving started then submitted updates one record and stores the selected resume snapshot", async () => {
   await workspace(async page => {
+    await expandMore(page);
     await page.locator('[data-tab="profile"]').click();
     await page.locator("#resume-label").fill("Software engineering");
     await page.locator("#resume-upload").setInputFiles({ name: "Alex-Resume.pdf", mimeType: "application/pdf", buffer: Buffer.from("%PDF-1.4\nfixture\n%%EOF") });
@@ -177,6 +189,7 @@ test("saving started then submitted updates one record and stores the selected r
 
 test("local export contains records without embedding PDF bytes", async () => {
   await workspace(async page => {
+    await expandMore(page);
     await page.locator('[data-tab="profile"]').click();
     await page.locator('[name="first_name"]').fill("Alex");
     await page.locator("#save-profile").click();
@@ -196,6 +209,7 @@ test("local export contains records without embedding PDF bytes", async () => {
 
 test("autofill results show zero fills and the required answers that still need the applicant", async () => {
   await workspace(async page => {
+    await expandMore(page);
     await page.locator("#capture-job").click();
     await expect(page.locator("#job-company")).toHaveValue("Example Co");
     await expect(page.locator("#fill-details")).toBeEnabled();
@@ -205,11 +219,12 @@ test("autofill results show zero fills and the required answers that still need 
     const calls = await page.evaluate(() => __extensionCalls);
     assert.equal(calls.filter(call => call.args?.[0]?.action === "details").length, 1);
     assert.equal(calls.find(call => call.args?.[0]?.action === "details").args[0].resume, null);
-  });
+  }, {seed: {profile: {first_name: "Alex"}}});
 });
 
 test("partial autofill exposes warnings and confirmed results without reporting that the action finished", async () => {
   await workspace(async page => {
+    await expandMore(page);
     await page.locator('#capture-job').click();
     await page.evaluate(() => {
       const execute = chrome.scripting.executeScript;
@@ -228,11 +243,12 @@ test("partial autofill exposes warnings and confirmed results without reporting 
     await expect(page.locator('#notice')).not.toContainText('Autofill finished');
     await expect(page.locator('#fill-details')).toBeEnabled();
     assert.equal(await page.evaluate(() => __extensionCalls.filter(call => call.args?.[0]?.action === 'details').length), 1);
-  });
+  }, {seed: {profile: {first_name: "Alex"}}});
 });
 
 test("a disconnected new action replaces an older successful report and leaves profile data intact", async () => {
   await workspace(async page => {
+    await expandMore(page);
     await page.locator('#capture-job').click();
     await page.evaluate(async () => {
       await chrome.storage.local.set({jobpilot_ui_v1: {job: {title: 'Software Engineer', company: 'Example Co',
@@ -250,6 +266,7 @@ test("a disconnected new action replaces an older successful report and leaves p
     await expect(page.locator('#report-details')).not.toContainText('Old result');
     await expect(page.locator('#report-details')).toContainText('Inspect the current page');
     await expect(page.locator('#fill-details')).toBeEnabled();
+    await expandMore(page);
     await page.locator('[data-tab="profile"]').click();
     await expect(page.locator('[name="email"]')).toHaveValue('seeded@example.org');
     await expect(page.locator('#resume-library')).toContainText('Seeded-Resume.pdf');
@@ -259,6 +276,7 @@ test("a disconnected new action replaces an older successful report and leaves p
 
 test("closing the panel during a pending action restores an interrupted result without automatic replay", async () => {
   await workspace(async page => {
+    await expandMore(page);
     await page.locator('#capture-job').click();
     await page.evaluate(() => {
       chrome.scripting.executeScript = () => new Promise(() => {});
@@ -268,6 +286,9 @@ test("closing the panel during a pending action restores an interrupted result w
     await expect.poll(() => page.evaluate(() => __storageData.jobpilot_ui_v1?.report?.status)).toBe('running');
     await expect.poll(() => page.evaluate(() => __storageData.jobpilot_runs_v1?.[0]?.status)).toBe('running');
     await page.reload();
+    await expect(page.locator('#notice')).toContainText('Last action interrupted');
+    await expect(page.locator('[role=tablist]')).toBeHidden();
+    await expandMore(page);
     await expect(page.locator('#report-summary')).toContainText('Autofill interrupted');
     await expect(page.locator('#report-details')).toContainText('Its final result is unknown');
     await expect(page.locator('#fill-details')).toBeEnabled();
@@ -275,11 +296,12 @@ test("closing the panel during a pending action restores an interrupted result w
     assert.equal(await page.evaluate(() => __storageData.jobpilot_runs_v1[0].health), 'problem');
     assert.ok(await page.evaluate(() => __storageData.jobpilot_runs_v1[0].warnings.includes('panel_closed')));
     assert.equal(await page.evaluate(() => __extensionCalls.length), 0, 'opening the panel must not replay an uncertain action');
-  });
+  }, {seed: {profile: {first_name: "Alex"}}});
 });
 
 test("an interrupted inspection cannot claim that no required fields remain", async () => {
   await workspace(async page => {
+    await expandMore(page);
     await page.locator('#capture-job').click();
     await page.evaluate(() => {
       chrome.scripting.executeScript = async () => { throw new Error('The document was removed'); };
@@ -292,12 +314,14 @@ test("an interrupted inspection cannot claim that no required fields remain", as
 
 test('a failed autofill is automatically logged, survives another run and exports diagnostic evidence only', async () => {
   await workspace(async page => {
+    await expandMore(page);
     await page.locator('#capture-job').click();
     await page.evaluate(() => {
       const execute = chrome.scripting.executeScript;
       chrome.scripting.executeScript = async request => request.args?.[0]?.action === 'details'
         ? [{frameId: 0, result: {status: 'partial', pageUrl: 'https://boards.greenhouse.io/example/jobs/123?secret=token',
           failed: [{label: 'Location', value: 'private address', reason: 'This field changed or is ambiguous. Review it manually.'}],
+          skipped: [{label: 'Resume Private Example.pdf', reason:'Use Attach résumé separately'}],
           resume: {status: 'failed', filename: 'private.pdf', dataUrl: 'private bytes', message: 'Exception for private@example.org'}}}]
         : execute(request);
     });
@@ -308,6 +332,7 @@ test('a failed autofill is automatically logged, survives another run and export
     await expect(page.locator('#report-summary')).toContainText('required');
     await page.locator('#clear-report').click();
     await page.reload();
+    await expandMore(page);
     await page.locator('[data-tab="history"]').click();
     await expect(page.locator('#run-history')).toContainText('Fill details');
     await expect(page.locator('#run-history')).toContainText('Location');
@@ -319,15 +344,16 @@ test('a failed autofill is automatically logged, survives another run and export
     const exported = JSON.parse(text);
     assert.equal(exported.runs.length, 1);
     assert.equal(exported.runs[0].frames[0].failed[0].reason, 'ambiguous_field');
-    for (const secret of ['private address', 'private.pdf', 'private bytes', 'private@example.org', '?secret', 'token']) assert.ok(!text.includes(secret));
+    for (const secret of ['private address', 'private.pdf', 'Private Example', 'private bytes', 'private@example.org', '?secret', 'token']) assert.ok(!text.includes(secret));
     const path = process.env.JOBPILOT_TEST_ARTIFACTS || '/tmp/jobpilot-extension-checks';
     await mkdir(path, {recursive: true});
     await page.screenshot({path: path + '/jobpilot-problem-history.png', fullPage: true});
-  });
+  }, {seed: {profile: {first_name: "Alex"}}});
 });
 
 test('expected manual answers stay out of open problems until reported, with reversible resolution', async () => {
   await workspace(async page => {
+    await expandMore(page);
     await page.locator('#capture-job').click();
     await page.locator('#inspect-form').click();
     await expect(page.locator('#report-log-status')).toContainText('Saved in History');
@@ -348,6 +374,7 @@ test('expected manual answers stay out of open problems until reported, with rev
 
 test('diagnostic storage failure preserves action results without retrying autofill', async () => {
   await workspace(async page => {
+    await expandMore(page);
     await page.locator('#capture-job').click();
     await page.evaluate(() => {
       const send = chrome.runtime.sendMessage;
@@ -359,7 +386,7 @@ test('diagnostic storage failure preserves action results without retrying autof
     await expect(page.locator('#report-summary')).toContainText('confirmed filled');
     await expect(page.locator('#report-problem')).toBeDisabled();
     assert.equal(await page.evaluate(() => __extensionCalls.filter(call => call.args?.[0]?.action === 'details').length), 1);
-  });
+  }, {seed: {profile: {first_name: "Alex"}}});
 });
 
 test('the last pre-history report migrates once without replaying actions or copying answers', async () => {
@@ -386,6 +413,7 @@ test("panel fits narrow widths and keeps keyboard navigation available", async (
   await workspace(async page => {
     const overflowing = await page.evaluate(() => document.documentElement.scrollWidth > innerWidth);
     assert.equal(overflowing, false);
+    await expandMore(page);
     await page.locator('[data-tab="apply"]').focus();
     await page.keyboard.press("ArrowRight");
     await expect(page.locator('[data-tab="profile"]')).toBeFocused();
@@ -394,4 +422,138 @@ test("panel fits narrow widths and keeps keyboard navigation available", async (
     await mkdir(path, { recursive: true });
     await page.screenshot({ path: path + "/jobpilot-profile-narrow.png", fullPage: true });
   }, { width: 320 });
+});
+
+
+const pdfSeed = {
+  profile: {first_name:'Example'},
+  resumes: [{path:'initial-resume.pdf',name:'Example-Engineer.pdf',label:'Engineering'}],
+};
+const quickControls = ['Fill details','Attach résumé','More'];
+
+async function assertCompact(page) {
+  await expect(page.locator('#fill-details')).toBeEnabled();
+  const controls = page.locator('button:visible,summary:visible,select:visible,input:visible,textarea:visible,a:visible');
+  assert.deepEqual(await controls.allTextContents(), quickControls);
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+}
+
+async function auditPanel(page) {
+  const result = await new AxeBuilder({page}).withTags(['wcag2a','wcag2aa','wcag21aa']).analyze();
+  assert.deepEqual(result.violations.map(item=>[item.id,item.nodes.map(node=>node.target)]),[]);
+}
+
+test('only two actions and More appear on every open, including a saved tab', async ()=>{
+  await workspace(async page=>{
+    for (const width of [280,320,400]) {
+      await page.setViewportSize({width,height:600});
+      await assertCompact(page);
+    }
+    await auditPanel(page);
+    await page.locator('#fill-details').focus();
+    await page.keyboard.press('Tab');
+    await expect(page.locator('#attach-resume')).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(page.locator('#more > summary')).toBeFocused();
+    await page.keyboard.press('Space');
+    await page.locator('#tab-history').click();
+    await expect.poll(()=>page.evaluate(()=>__storageData.jobpilot_ui_v1?.tab)).toBe('history');
+    await page.reload();
+    await assertCompact(page);
+    await expandMore(page);
+    await expect(page.locator('#panel-history')).toBeVisible();
+    assert.equal(await page.evaluate(()=>__extensionCalls.length),0);
+  });
+});
+
+test('empty actions lead directly to their setup fields, never to the employer', async ()=>{
+  await workspace(async page=>{
+    await page.locator('#fill-details').click();
+    await expect(page.locator('[name=first_name]')).toBeFocused();
+    await page.locator('[name=first_name]').fill('Example');
+    await page.locator('#more > summary').click();
+    await page.locator('#fill-details').click();
+    await expect(page.locator('#notice')).toContainText('Save your changes');
+    await expect(page.locator('#save-profile')).toBeFocused();
+    await page.locator('#more > summary').click();
+    await page.locator('#attach-resume').click();
+    await expect(page.locator('#resume-upload')).toBeFocused();
+    await expect(page.locator('[name=first_name]')).toHaveValue('Example');
+    assert.equal(await page.evaluate(()=>__extensionCalls.length),0);
+  },{width:280});
+});
+
+test('Fill details works directly from the collapsed panel and shows a short result', async ()=>{
+  await workspace(async page=>{
+    await page.locator('#fill-details').click();
+    await expect(page.locator('#notice')).toContainText('0 filled. 1 required.');
+    await assertCompact(page);
+    await expandMore(page);
+    await expect(page.locator('#report-details')).toContainText('Salary expectations');
+    const actions=await page.evaluate(()=>__extensionCalls.filter(c=>c.args?.[0]?.action));
+    assert.deepEqual(actions.map(call=>call.args[0].action),['details']);
+    assert.equal(actions[0].args[0].resume,null);
+  },{seed:pdfSeed});
+});
+
+test('picker shows the PDF, Escape cancels, and only confirmation sends a single file', async ()=>{
+  await workspace(async page=>{
+    await expect(page.locator('#attach-resume')).toBeEnabled();
+    const original = await page.locator('#apply-resume').inputValue();
+    await page.locator('#attach-resume').click();
+    await expect(page.locator('#chosen-filename')).toHaveText('Example-Engineer.pdf');
+    await expect(page.locator('#resume-destination')).toHaveText('boards.greenhouse.io');
+    await auditPanel(page);
+    await page.locator('#resume-choice').selectOption('');
+    await expect(page.locator('#confirm-attach')).toBeDisabled();
+    await page.keyboard.press('Escape');
+    await expect(page.locator('dialog')).toBeHidden();
+    assert.equal(await page.locator('#apply-resume').inputValue(),original);
+    assert.equal(await page.evaluate(()=>__extensionCalls.length),0);
+    await page.evaluate(()=>{
+      const execute=chrome.scripting.executeScript;
+      chrome.scripting.executeScript=async req=>{
+        const results=await execute(req);
+        if (req.args?.[0]?.action==='resume') results[0].result.resume={status:'prepared'};
+        return results;
+      };
+    });
+    await page.locator('#attach-resume').click();
+    await page.locator('#confirm-attach').click();
+    await expect(page.locator('#notice')).toContainText('Check that the page accepted it');
+    const calls=await page.evaluate(()=>__extensionCalls.filter(c=>c.args?.[0]?.resume));
+    assert.equal(calls.length,1);
+    assert.equal(calls[0].args[0].resume.metadata.name,'Example-Engineer.pdf');
+    assert.deepEqual(calls[0].args[0].profile,{});
+    await assertCompact(page);
+  },{width:280,seed:pdfSeed});
+});
+
+test('a changed role or a different tab with the same role cancels a pending attachment', async ()=>{
+  for (const [id,role] of [[17,456],[18,123]]) {
+    await workspace(async page=>{
+      await page.locator('#attach-resume').click();
+      await expect(page.locator('dialog')).toBeVisible();
+      await page.evaluate(({id,role})=>{
+        chrome.tabs.query=async()=>[{id,url:'https://boards.greenhouse.io/example/jobs/'+role}];
+      },{id,role});
+      await page.locator('#confirm-attach').click();
+      await expect(page.locator('#notice')).toContainText('tab or job changed');
+      assert.equal(await page.evaluate(()=>__extensionCalls.length),0);
+    },{seed:pdfSeed});
+  }
+});
+
+test('a file removed after opening the picker cannot be attached', async ()=>{
+  await workspace(async page=>{
+    await page.locator('#attach-resume').click();
+    await expect(page.locator('dialog')).toBeVisible();
+    await page.evaluate(async()=>{
+      const model=await import('./model.js');
+      await model.deleteResume(document.querySelector('#resume-choice').value);
+    });
+    await page.locator('#confirm-attach').click();
+    await expect(page.locator('#notice')).toContainText('no longer in the library');
+    assert.equal(await page.evaluate(()=>__extensionCalls.length),0);
+  },{seed:pdfSeed});
 });

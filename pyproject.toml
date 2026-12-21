@@ -51,26 +51,33 @@ Source = "https://github.com/Vartabg/jobpilot"
 Issues = "https://github.com/Vartabg/jobpilot/issues"
 
 [project.scripts]
-jobpilot = "cli:app"
+jobpilot = "jobpilot.cli:app"
 
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-packages = ["."]
+# The checkout itself is the jobpilot package.
+sources = { "" = "jobpilot" }
+dev-mode-dirs = [".."]
 
 [tool.hatch.build]
 include = [
-    "*.py",
+    "/__init__.py",
+    "/cli.py",
+    "/workshop.py",
     "core/*.py",
     "engine/**/*.py",
     "bridge/*.py",
     "gigs/**/*.py",
     "gigs/**/*.html",
     "ui/*.py",
+    "ui/*.html",
+    "product/static/fill.js",
     "learning/*.py",
     "scripts/*.sh",
+    "scripts/iterm/*",
 ]
 
 [tool.pytest.ini_options]

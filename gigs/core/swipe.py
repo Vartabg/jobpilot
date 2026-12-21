@@ -2,7 +2,7 @@
 
 Builds a ranked queue of fresh gigs (same scan/score/geo/currency path as the
 digest), renders a phone card per gig with the apply prepped, and records a
-swipe decision (apply -> sent, pass -> passed) back into pipeline.md. The
+swipe decision (apply -> saved, pass -> passed) back into pipeline.md. The
 on-demand model: "give me the jobs", swipe through, apply with one tap.
 """
 
@@ -205,11 +205,11 @@ def _upsert_row(gig: Gig, status: str, note: str = ""):
 
 
 def record_decision(gig: Gig, action: str, reason: str = "") -> str:
-    """Record a swipe. apply -> 'sent', pass -> 'passed' (+ optional reason).
+    """Record a swipe. apply -> 'saved', pass -> 'passed' (+ optional reason).
     Only marks the gig seen if the pipeline write actually persisted — a
     refused write must not silently swallow the decision. Returns the stored
     status, or raises RuntimeError if the write was refused."""
-    status = "sent" if action == "apply" else "passed"
+    status = "saved" if action == "apply" else "passed"
     note = f"pass:{reason}" if (action != "apply" and reason) else ""
     result = _upsert_row(gig, status, note)
     if getattr(result, "refused", False):
@@ -220,5 +220,7 @@ def record_decision(gig: Gig, action: str, reason: str = "") -> str:
 
 def undo_decision(gig: Gig) -> None:
     """Revert a swipe: status back to 'new' and un-mark seen so it resurfaces."""
-    _upsert_row(gig, "new")
+    result = _upsert_row(gig, "new")
+    if result.refused:
+        raise RuntimeError(f"pipeline write refused — {gig.id} not undone")
     unmark_seen([gig.id])

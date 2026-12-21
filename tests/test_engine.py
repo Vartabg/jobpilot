@@ -11,7 +11,6 @@ import pytest
 
 from jobpilot.core.autonomy import AutonomyConfig, AutonomyMode
 from jobpilot.core.engine import ApplicationEngine, _build_job_context
-from jobpilot.core.engine_run import _build_review_fields
 from jobpilot.core.events import (
     INFO,
     EventBus,
@@ -275,124 +274,28 @@ class TestVoiceDispatch:
         assert "No active" in msg
 
 
-class TestFillField:
+class TestReadOnlyWatcher:
     @pytest.mark.asyncio
-    async def test_fill_text_field(self, engine):
-        field = FakeFormField()
-        field.element.wait_for_element_state = AsyncMock()
-        field.element.fill = AsyncMock()
-        field.element.type = AsyncMock()
-        field.element.press = AsyncMock()
-
-        result = await engine.fill_field(field, "test@example.com")
-        assert result is True
-
-    @pytest.mark.asyncio
-    async def test_fill_select_field(self, engine):
-        field = FakeFormField(field_type=FieldType.SELECT)
-        field.element.wait_for_element_state = AsyncMock()
-        field.element.select_option = AsyncMock()
-
-        result = await engine.fill_field(field, "Option A")
-        assert result is True
-
-    @pytest.mark.asyncio
-    async def test_fill_checkbox_check(self, engine):
-        field = FakeFormField(field_type=FieldType.CHECKBOX)
-        field.element.wait_for_element_state = AsyncMock()
-        field.element.is_checked = AsyncMock(return_value=False)
-        field.element.check = AsyncMock()
-
-        result = await engine.fill_field(field, "yes")
-        assert result is True
-        field.element.check.assert_called_once()
-
-    @pytest.mark.asyncio
-    async def test_fill_retries_on_failure(self, engine):
-        field = FakeFormField()
-        field.element.wait_for_element_state = AsyncMock(
-            side_effect=RuntimeError("detached")
-        )
-        result = await engine.fill_field(field, "val")
-        assert result is False
-
-
-class TestReviewGate:
-    def test_build_review_fields_include_fit_and_resume_context(
-        self, engine, mock_profile_store
+    @pytest.mark.parametrize("command", ["approve", "approve_all", "next"])
+    async def test_voice_control_cannot_change_the_page(
+        self, engine, command, mock_bridge
     ):
-        profile = mock_profile_store.load.return_value
-        profile.resume_path = "/tmp/alex_resume.pdf"
-        profile.authorized_to_work = True
-        profile.requires_sponsorship = False
+        field = FakeFormField()
+        app = FakeApplicationPage(fields=[field])
+        engine.fill_field = AsyncMock()
+        await engine.handle_voice({"command": command}, app)
+        engine.fill_field.assert_not_awaited()
+        assert not field.element.mock_calls
+        assert not mock_bridge.page.mock_calls
 
-        info = FakePageInfo(title="Senior Python Engineer - Easy Apply")
-        info.fit_score = 82
-        info.fit_recommendation = "Strong fit — worth applying"
-        info.fit_matches = ["Python", "FastAPI", "AWS"]
-        info.fit_risks = ["No explicit Kubernetes example"]
-
-        app = FakeApplicationPage(
-            submit_button_text="Submit application",
-            fields=[FakeFormField(current_value="alex@example.com")],
-        )
-
-        with patch(
-            "jobpilot.core.engine_run.ResumeTailor.load_latest_draft_summary",
-            return_value={
-                "markdown_path": "/tmp/resume_acme.md",
-                "html_path": "/tmp/resume_acme.html",
-                "pdf_path": "/tmp/resume_acme.pdf",
-                "title": "Senior Python Engineer",
-                "company": "Acme AI",
-            },
-        ):
-            review_fields = _build_review_fields(engine, app, info)
-        labels = [item["label"] for item in review_fields]
-        values = {item["label"]: item["value"] for item in review_fields}
-
-        assert "Fit Score" in labels
-        assert values["Fit Score"].startswith("82/100")
-        assert "Matched Skills" in labels
-        assert "Resume" in labels
-        assert values["Resume"] == "alex_resume.pdf"
-        assert "Work Auth" in labels
-        assert "Tailored Draft" in labels
-        assert values["Tailored Draft"] == "resume_acme.pdf"
-        assert "Draft Target" in labels
-        assert values["Draft Target"] == "Senior Python Engineer @ Acme AI"
-        assert "Email address" in labels
-
-
-class TestResumeUpload:
     @pytest.mark.asyncio
-    async def test_upload_files_prefers_latest_tailored_pdf(
-        self, engine, mock_profile_store, tmp_path
+    async def test_no_upload_or_advance_even_with_resume_fields(
+        self, engine, mock_bridge
     ):
-        profile = mock_profile_store.load.return_value
-        primary_resume = tmp_path / "profile_resume.pdf"
-        tailored_resume = tmp_path / "tailored_resume.pdf"
-        primary_resume.write_text("primary resume")
-        tailored_resume.write_text("tailored resume")
-        profile.resume_path = str(primary_resume)
-
-        file_input = MagicMock()
-        file_input.set_input_files = AsyncMock()
-        app = FakeApplicationPage(has_resume_upload=True)
-
-        with (
-            patch(
-                "jobpilot.core.engine.FILE_INPUTS.query_all",
-                new=AsyncMock(return_value=[file_input]),
-            ),
-            patch(
-                "jobpilot.core.engine.ResumeTailor.load_latest_draft_summary",
-                return_value={"pdf_path": str(tailored_resume)},
-            ),
-        ):
-            await engine.upload_files(app, profile)
-
-        file_input.set_input_files.assert_awaited_once_with(str(tailored_resume))
+        app = FakeApplicationPage(has_resume_upload=True, has_cover_letter=True)
+        await engine.upload_files(app, engine.profile_store.load())
+        await engine.auto_advance(app)
+        assert not mock_bridge.page.mock_calls
 
 
 class TestEventEmission:

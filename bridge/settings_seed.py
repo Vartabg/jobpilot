@@ -92,6 +92,10 @@ def seed_settings(
     if gate.get("enabled"):
         home = _merge(home, gate.get("allowed_locations"))
 
+    def optional_flag(key: str) -> bool | None:
+        value = profile.get(key)
+        return value if isinstance(value, bool) else None
+
     return Settings(
         profile=Profile(
             name=name,
@@ -99,8 +103,8 @@ def seed_settings(
             phone=pick("phone", "phone"),
             city=city,
             links=links,
-            work_authorized=bool(profile.get("authorized_to_work", True)),
-            needs_sponsorship=bool(profile.get("requires_sponsorship", False)),
+            work_authorized=optional_flag("authorized_to_work"),
+            needs_sponsorship=optional_flag("requires_sponsorship"),
         ),
         targets=Targets(
             titles=_merge(profile.get("target_titles"), search.get("target_titles")),

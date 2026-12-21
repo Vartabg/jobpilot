@@ -6,53 +6,9 @@ Pure functions and I/O helpers that don't depend on the engine instance.
 
 from __future__ import annotations
 
-import asyncio
 import json
-import random
 
-from jobpilot.core.config import (
-    MAX_DELAY_MS,
-    MIN_DELAY_MS,
-    SESSION_FILE,
-    TYPO_CHANCE,
-    TYPO_CHARS,
-)
-
-# ---------------------------------------------------------------------------
-# Human-like typing
-# ---------------------------------------------------------------------------
-
-
-async def _human_type(element, text: str) -> None:
-    """Type text character-by-character with human-like timing.
-
-    * Randomised inter-key delay (35-130 ms)
-    * Occasional typo → backspace → correct character (~4 % per char)
-    * Short pause after punctuation and spaces
-    """
-    for ch in text:
-        if random.random() < TYPO_CHANCE:
-            typo = random.choice(TYPO_CHARS)
-            await element.type(typo, delay=random.randint(MIN_DELAY_MS, MAX_DELAY_MS))
-            await asyncio.sleep(random.uniform(0.05, 0.15))
-            await element.press("Backspace")
-            await asyncio.sleep(random.uniform(0.02, 0.08))
-
-        delay = random.randint(MIN_DELAY_MS, MAX_DELAY_MS)
-        if ch in " .,;:!?":
-            delay += random.randint(20, 80)
-        await element.type(ch, delay=delay)
-
-
-async def _wait_for_stable(element, timeout_ms: int = 2000) -> bool:
-    """Wait until an element is both visible and enabled (up to timeout)."""
-    try:
-        await element.wait_for_element_state("visible", timeout=timeout_ms)
-        await element.wait_for_element_state("enabled", timeout=timeout_ms)
-        return True
-    except Exception:
-        return False
-
+from jobpilot.core.config import SESSION_FILE
 
 # ---------------------------------------------------------------------------
 # Session persistence
@@ -80,11 +36,6 @@ def _load_session() -> dict | None:
         except Exception:
             pass
     return None
-
-
-def _clear_session() -> None:
-    if SESSION_FILE.exists():
-        SESSION_FILE.unlink()
 
 
 # ---------------------------------------------------------------------------

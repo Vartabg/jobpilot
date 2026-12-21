@@ -83,8 +83,14 @@ def render_settings(settings: Settings) -> str:
         f"email = {_value(profile.email)}",
         f"phone = {_value(profile.phone)}",
         f"city = {_value(profile.city)}",
-        f"work_authorized = {_value(profile.work_authorized)}",
-        f"needs_sponsorship = {_value(profile.needs_sponsorship)}",
+        *(
+            f"{key} = {_value(value)}"
+            for key, value in (
+                ("work_authorized", profile.work_authorized),
+                ("needs_sponsorship", profile.needs_sponsorship),
+            )
+            if value is not None
+        ),
         "# Languages you can work in. Roles that require another language are skipped.",
         *_list("languages", profile.languages),
         '# Degrees and certifications, e.g. "BA, Philosophy, Columbia University".',

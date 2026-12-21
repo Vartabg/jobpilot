@@ -131,6 +131,29 @@ def test_ashby_locations_hybrid_not_remote(monkeypatch):
     assert found[0].company == "acme"
 
 
+def test_ashby_partial_inventory_keeps_valid_rows(monkeypatch):
+    _serve(
+        monkeypatch,
+        {
+            "ashby": _Resp(
+                {
+                    "jobs": [
+                        None,
+                        {"id": "bad", "title": "Malformed", "secondaryLocations": 15},
+                        {"id": "good", "title": "Engineer"},
+                    ]
+                }
+            )
+        },
+    )
+    board = Board(provider="ashby", slug="acme")
+    result = scan_boards([board])
+    assert [j.title for j in result.jobs] == ["Engineer"]
+    assert result.sources[0].count == 1
+    assert "2 malformed postings" in result.sources[0].error
+    assert [j.title for j in fetch_board(board)] == ["Engineer"]
+
+
 def test_partial_outage_keeps_successes(monkeypatch):
     routes = {
         "greenhouse": _Resp(

@@ -5,6 +5,8 @@ import html
 import re
 from typing import Any
 
+from pydantic import ValidationError
+
 from .models import Listing
 
 MAX_DESC = 100000
@@ -65,8 +67,12 @@ def _listing(
     location: str,
     desc: Any,
 ) -> Listing | None:
-    title = _text(title)[:200]
-    url = _text(url)
+    if not isinstance(title, str) or not isinstance(url, str):
+        return None
+    if pid is not None and not isinstance(pid, str) and type(pid) is not int:
+        return None
+    title = title.strip()[:200]
+    url = url.strip()
     if not title or not url or len(url) > 2048:
         return None
     seed = _text(pid) or url
@@ -82,7 +88,7 @@ def _listing(
             provider=provider,
             board=slug,
         )
-    except Exception:
+    except ValidationError:
         return None
 
 

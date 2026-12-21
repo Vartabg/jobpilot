@@ -128,3 +128,23 @@ class TestCli:
         assert result.exit_code == 1
         assert "rules.location.remote" in result.output
         assert "rules.travel.max_percent" in result.output
+
+
+@pytest.mark.parametrize("value", [None, False, True])
+def test_optional_authorization_survives_seed_and_toml(value, tmp_path):
+    from jobpilot.engine.adapters.toml_settings import TomlSettings, render_settings
+
+    source = (
+        {}
+        if value is None
+        else {"authorized_to_work": value, "requires_sponsorship": value}
+    )
+    text = render_settings(seed_settings(source, {}, {}))
+    if value is None:
+        assert "work_authorized =" not in text and "needs_sponsorship =" not in text
+    path = tmp_path / "settings.toml"
+    path.write_text(text)
+    restored, warnings = TomlSettings(path).load()
+    assert not warnings
+    assert restored.profile.work_authorized is value
+    assert restored.profile.needs_sponsorship is value

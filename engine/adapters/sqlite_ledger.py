@@ -92,6 +92,21 @@ _MIGRATIONS: tuple[str, ...] = (
     CREATE TRIGGER assessments_never_delete BEFORE DELETE ON assessments
     BEGIN SELECT RAISE(ABORT, 'assessments are append-only'); END;
     """,
+    # v3: revisiting cached inputs can select an earlier assessment.
+    """
+    CREATE TABLE current_assessments (
+        opportunity_id TEXT NOT NULL REFERENCES opportunities(id),
+        kind TEXT NOT NULL,
+        assessment_id TEXT NOT NULL REFERENCES assessments(id),
+        PRIMARY KEY (opportunity_id, kind)
+    );
+    INSERT INTO current_assessments (opportunity_id, kind, assessment_id)
+    SELECT opportunity_id, kind, id
+    FROM assessments
+    WHERE seq IN (
+        SELECT MAX(seq) FROM assessments GROUP BY opportunity_id, kind
+    );
+    """,
 )
 SCHEMA_VERSION = len(_MIGRATIONS)
 
@@ -328,11 +343,28 @@ class SQLiteLedger:
                     ),
                 ),
             )
+            self._db.execute(
+                """
+                INSERT INTO current_assessments (opportunity_id, kind, assessment_id)
+                SELECT opportunity_id, kind, id
+                FROM assessments
+                WHERE id = ? AND opportunity_id = ? AND kind = ?
+                ON CONFLICT (opportunity_id, kind) DO UPDATE SET
+                    assessment_id = excluded.assessment_id
+                WHERE current_assessments.assessment_id != excluded.assessment_id
+                """,
+                (assessment.id, assessment.opportunity_id, assessment.kind),
+            )
         return cursor.rowcount == 1
 
     def latest_assessment(self, opportunity_id: str, kind: str) -> Assessment | None:
         row = self._db.execute(
-            "SELECT * FROM assessments WHERE opportunity_id = ? AND kind = ? ORDER BY seq DESC LIMIT 1",
+            """
+            SELECT assessments.*
+            FROM current_assessments
+            JOIN assessments ON assessments.id = current_assessments.assessment_id
+            WHERE current_assessments.opportunity_id = ? AND current_assessments.kind = ?
+            """,
             (opportunity_id, kind),
         ).fetchone()
         if row is None:

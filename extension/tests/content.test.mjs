@@ -256,3 +256,79 @@ test("the real action callbacks fill a modern Greenhouse form and independently 
     } finally {globalThis.chrome=previous;}
   });
 });
+
+test("same-document signup and reference sections are outside application scope", async () => {
+  await fixture(`<form id="signup"><label>Email<input id="other" name="email" required></label>
+    <label>CV<input type="file" id="other-file"></label></form>
+    <form id="application-form"><label>Email<input id="applicant" name="email"></label>
+    <fieldset><legend>Professional reference</legend>
+      <label>Email<input id="ref" name="email" required></label>
+      <label>Résumé<input type="file" id="ref-file"></label></fieldset>
+    <section><h2>Emergency contact</h2><label>First name<input id="emergency"></label></section>
+    <label>Cover letter<input type="file" id="cover"></label>
+    <label>Resume<input type="file" id="resume"></label></form>`, async page => {
+    await page.locator('#cover').setInputFiles({name:'Existing.pdf', mimeType:'application/pdf', buffer:Buffer.from('%PDF-cover')});
+    const result = await execute(page,'details');
+    assert.equal(await page.locator('#applicant').inputValue(),profile.email);
+    assert.equal(await page.locator('#other').inputValue(),'');
+    assert.equal(await page.locator('#ref').inputValue(),'');
+    assert.equal(await page.locator('#emergency').inputValue(),'');
+    assert.equal(result.required.length,0);
+    await execute(page,'resume',{resume});
+    assert.deepEqual(await page.locator('input[type=file]').evaluateAll(
+      fields=>fields.map(field=>field.files[0]?.name || '')),['','','Existing.pdf',resume.metadata.name]);
+  });
+});
+
+test("multiple application forms in one frame cannot receive any profile or file data", async () => {
+  const form = '<form><label>Email<input name="email"></label><label>Resume<input type="file"></label></form>';
+  await fixture(form+form, async page => {
+    assert.equal(await page.evaluate(()=>globalThis.__jobpilotDiscover().ambiguous),true);
+    assert.equal((await execute(page,'details')).status,'interrupted');
+    assert.equal((await execute(page,'resume',{resume})).status,'interrupted');
+    assert.ok(await page.locator('input').evaluateAll(fields=>fields.every(el=>!el.value)));
+  });
+});
+
+test("replacement form cannot inherit the previous form's discovery", async () => {
+  await fixture('<form><label>First name<input name="first_name"></label></form>', async page => {
+    const {scopeId} = await page.evaluate(()=>globalThis.__jobpilotDiscover());
+    await page.evaluate(()=>document.querySelector('form').replaceWith(document.querySelector('form').cloneNode(true)));
+    assert.equal((await execute(page,'details',{scopeId})).status,'interrupted');
+    assert.equal(await page.locator('input').inputValue(),'');
+  });
+});
+
+test("a trusted clear survives retries and a replacement input", async () => {
+  await fixture('<form><label>First name<input id="first_name" required></label><label>Last name<input id="last_name"></label></form>',async page=>{
+    const run = execute(page,'details');
+    await page.waitForFunction(()=>!!document.querySelector('#last_name').value);
+    await page.locator('#first_name').fill('');
+    await page.evaluate(()=>{
+      const field=document.querySelector('#first_name'), replacement=field.cloneNode(true);
+      replacement.id='new-first-name';
+      field.replaceWith(replacement);
+    });
+    const result = await run;
+    assert.equal(await page.locator('#new-first-name').inputValue(),'');
+    assert.ok(!result.filled.some(f=>f.key==='first_name'));
+    assert.ok(result.required.some(f=>/first name/i.test(f.label)));
+    assert.ok(result.skipped.some(f=>/preserved/.test(f.reason)));
+  });
+});
+
+test("dropdowns do not activate submit buttons or another form's options",async()=>{
+  for (const otherForm of [false,true]) {
+    const option = otherForm ? '<div role="option">United States</div>' : '<button role="option">United States</button>';
+    const menu = '<div id="countries" role="listbox">'+option+'</div>';
+    const html = '<form id="application-form"><label>Country<input id="country" role="combobox" aria-controls="countries"></label>'+
+      (otherForm ? '</form><form id="signup">'+menu+'</form>' : menu+'</form>')+
+      '<script>window.submits=0;window.optionsClicked=0;document.addEventListener("submit", e=>{e.preventDefault();window.submits++});document.querySelector("[role=option]").onclick=()=>window.optionsClicked++;</script>';
+    await fixture(html,async page=>{
+      const result = await execute(page,'details');
+      assert.deepEqual(await page.evaluate(()=>[window.submits,window.optionsClicked]),[0,0]);
+      assert.equal(await page.locator('#country').inputValue(),'');
+      assert.equal(result.filled.length,0);
+    });
+  }
+});

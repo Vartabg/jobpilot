@@ -87,3 +87,37 @@ test('large forms keep failure evidence and bound diagnostic size', () => {
   assert.equal(saved.frames[0].failed[0].label, 'Location');
   assert.ok(JSON.stringify(saved).length < 50000);
 });
+
+
+test('file labels and filenames are redacted in new and older exported histories', async () => {
+  const record = input();
+  const frame = record.report.frames[0];
+  frame.skipped = [{label:'Attach Private Example.pdf', reason:'Use Attach résumé separately'}];
+  frame.required = [{label:'Private Example',type:'file'}];
+  frame.failed = [{label:'Upload Private Example.docx',reason:'control_failed'}];
+  const saved = await run('saveRun',[record]);
+  assert.ok(!JSON.stringify(saved).includes('Private Example'));
+  const old = Object.values(data).find(Array.isArray)[0].frames[0];
+  old.skipped[0].label='Resume Private Example';
+  old.failed[0].label='Upload Private Example.docx';
+  old.required[0].label='Private Example';
+  const exported = await run('listRuns',[]);
+  assert.equal(exported[0].frames[0].skipped[0].label,'File attachment');
+  assert.ok(!JSON.stringify(exported).includes('Private Example'));
+});
+
+test('an issue at question 201 or frame 9 still affects health', () => {
+  const record = input();
+  const frame = record.report.frames[0];
+  frame.required = [];
+  frame.skipped = Array.from({length:200}, () => ({label:'Email',reason:'existing_answer'}));
+  frame.skipped.push({label:'Review this',reason:'unmapped_question'});
+  const saved = sanitizeRun(record);
+  assert.equal(saved.health,'problem');
+  assert.equal(saved.frames[0].skipped.length,200);
+  assert.equal(saved.truncated,true);
+  record.report.frames = [...Array.from({length:8}, () => ({})), {required:[{label:'Phone'}]}];
+  assert.equal(sanitizeRun(record).health,'manual');
+  record.report.frames[8].error = 'interrupted';
+  assert.equal(sanitizeRun(record).health,'problem');
+});

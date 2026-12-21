@@ -7,6 +7,7 @@ import pytest
 
 from jobpilot.core.application_evidence import (
     ApplicationEvidenceIndex,
+    EvidenceRecord,
     EvidenceSourceError,
 )
 from jobpilot.core.application_tracker import ApplicationTracker
@@ -116,3 +117,49 @@ def test_stale_gmail_cache_fails_closed(tmp_path: Path):
     with pytest.raises(EvidenceSourceError, match="cache is"):
         evidence.ensure_usable()
     tracker.close()
+
+
+def test_evidence_does_not_infer_from_a_missing_or_different_indeed_id():
+    evidence = ApplicationEvidenceIndex(
+        [
+            EvidenceRecord(
+                "Acme", "Engineer", "https://www.indeed.com/viewjob", "interview"
+            ),
+            EvidenceRecord(
+                "Acme", "Engineer", "https://www.indeed.com/viewjob?jk=first", "applied"
+            ),
+        ]
+    )
+    assert (
+        evidence.match("Acme", "Engineer", "https://www.indeed.com/viewjob?jk=second")
+        is None
+    )
+    match = evidence.match(
+        "Acme", "Engineer", "https://www.indeed.com/rc/clk?jk=first&fromage=2"
+    )
+    assert match is not None
+    assert match.status == "applied"
+
+
+def test_evidence_title_fallback_requires_a_unique_exact_match_without_identity():
+    placeholder = EvidenceRecord("Acme", "Solutions Engineer", status="interview")
+    other = EvidenceRecord(
+        "Acme", "Solutions Engineer", "https://jobs.lever.co/acme/other", "applied"
+    )
+    url = "https://jobs.lever.co/acme/example"
+    evidence = ApplicationEvidenceIndex([placeholder])
+    assert evidence.match("Acme", "Solutions Engineer", url) is placeholder
+    assert evidence.match("Acme", "Engineer", url) is None
+    assert (
+        ApplicationEvidenceIndex([placeholder, other]).match(
+            "Acme", "Solutions Engineer", url
+        )
+        is None
+    )
+
+
+def test_title_fallback_keeps_distinct_technical_specialties():
+    evidence = ApplicationEvidenceIndex([EvidenceRecord("Acme", "C++ Engineer")])
+    assert (
+        evidence.match("Acme", "C# Engineer", "https://jobs.lever.co/acme/one") is None
+    )

@@ -116,7 +116,9 @@ class TrackedJob(Listing):
 
 
 class JobUpdate(Model):
-    status: Literal["saved", "prepared", "applied", "interview", "closed", "skipped"]
+    status: Literal[
+        "saved", "prepared", "applied", "interview", "closed", "skipped"
+    ] = "saved"
     note: str = Field(default="", max_length=4000)
     follow_up: str = Field(default="", pattern=r"^(\d{4}-\d{2}-\d{2})?$")
 

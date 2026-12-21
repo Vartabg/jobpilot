@@ -1,9 +1,9 @@
 {
   "manifest_version": 3,
   "name": "JobPilot",
-  "version": "0.8.3",
+  "version": "0.8.5",
   "minimum_chrome_version": "116",
-  "description": "Your local job workspace: profile, résumé library, reviewed autofill, and application tracking in a side panel.",
+  "description": "Fill application details and attach the résumé you choose. You review and submit.",
   "action": {
     "default_title": "Open JobPilot"
   },

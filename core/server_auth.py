@@ -8,6 +8,7 @@ import hashlib
 import hmac
 import os
 import secrets
+from http.client import HTTPConnection, HTTPException
 from urllib.parse import urlencode
 
 from fastapi import FastAPI, Request
@@ -57,7 +58,35 @@ def _error(status: int, message: str, action: str) -> JSONResponse:
     return JSONResponse({"error": message, "action": action}, status_code=status)
 
 
-def install_authentication(app: FastAPI) -> None:
+def _dashboard_proof(token: str, nonce: str) -> str:
+    return hmac.digest(
+        token.encode(), b"jobpilot-dashboard:" + nonce.encode(), "sha256"
+    ).hex()
+
+
+def running_dashboard_url() -> str | None:
+    """Verify the loopback listener before handing a private link to a browser."""
+    port = config.DEFAULT_SERVE_PORT
+    nonce = secrets.token_hex(16)
+    connection = HTTPConnection("127.0.0.1", port, timeout=1)
+    try:
+        connection.request("GET", "/", headers={"X-JobPilot-Challenge": nonce})
+        response = connection.getresponse()
+        proof = response.getheader("X-JobPilot-Dashboard")
+        if (
+            response.status == 401
+            and proof
+            and _matches(proof, _dashboard_proof(get_auth_token(), nonce))
+        ):
+            return access_url("127.0.0.1", port)
+    except (OSError, HTTPException):
+        pass
+    finally:
+        connection.close()
+    return None
+
+
+def install_authentication(app: FastAPI, *, dashboard: bool = False) -> None:
     @app.middleware("http")
     async def authenticate(request: Request, call_next):
         token = await asyncio.to_thread(get_auth_token)
@@ -77,6 +106,11 @@ def install_authentication(app: FastAPI) -> None:
                 "Sign in to open JobPilot.",
                 "Open the private access link printed by the server on your Mac.",
             )
+            nonce = request.headers.get("x-jobpilot-challenge", "")
+            if dashboard and request.url.path == "/" and len(nonce) == 32:
+                response.headers["X-JobPilot-Dashboard"] = _dashboard_proof(
+                    token, nonce
+                )
         elif bootstrap is not None:
             if request.method != "GET" or request.url.path not in ("/", "/install"):
                 response = _error(

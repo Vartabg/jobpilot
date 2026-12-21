@@ -200,53 +200,15 @@ class TestEngineStartup:
 
 
 class TestFieldFilling:
-    """Engine correctly fills various field types."""
-
     @pytest.mark.asyncio
-    async def test_fill_text_field(self):
+    @pytest.mark.parametrize(
+        "kind", [FieldType.TEXT, FieldType.SELECT, FieldType.CHECKBOX]
+    )
+    async def test_application_controls_are_read_only(self, kind):
         engine, *_ = _make_engine()
-        field = FakeField("First name", SemanticType.FIRST_NAME)
-        result = await engine.fill_field(field, "Alex")
-        assert result is True
-        assert field.element._value  # should have content
-
-    @pytest.mark.asyncio
-    async def test_fill_select_field(self):
-        engine, *_ = _make_engine()
-        field = FakeField("Country", SemanticType.COUNTRY, FieldType.SELECT)
-        result = await engine.fill_field(field, "United States")
-        assert result is True
-
-    @pytest.mark.asyncio
-    async def test_fill_checkbox(self):
-        engine, *_ = _make_engine()
-        field = FakeField("Accept terms", SemanticType.UNKNOWN, FieldType.CHECKBOX)
-        field.element._checked = False
-        result = await engine.fill_field(field, "yes")
-        assert result is True
-        assert field.element._checked is True
-
-    @pytest.mark.asyncio
-    async def test_uncheck_checkbox(self):
-        engine, *_ = _make_engine()
-        field = FakeField("Opt out", SemanticType.UNKNOWN, FieldType.CHECKBOX)
-        field.element._checked = True
-        result = await engine.fill_field(field, "no")
-        assert result is True
-        assert field.element._checked is False
-
-    @pytest.mark.asyncio
-    async def test_fill_retries_on_failure(self):
-        engine, *_ = _make_engine()
-        field = FakeField("Broken field", SemanticType.FIRST_NAME)
-        field.element._visible = False  # will cause _wait_for_stable to fail
-        result = await engine.fill_field(field, "value")
-        assert result is False
-
-
-# ---------------------------------------------------------------------------
-# Tests: Chat dispatch
-# ---------------------------------------------------------------------------
+        field = FakeField("Name", SemanticType.FIRST_NAME, field_type=kind)
+        assert await engine.fill_field(field, "Alex") is False
+        assert not field.element._value
 
 
 class TestChatDispatch:

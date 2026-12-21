@@ -4,7 +4,7 @@ import stat
 import pytest
 
 from jobpilot.engine.adapters.sqlite_ledger import SCHEMA_VERSION, SQLiteLedger
-from jobpilot.engine.domain import Event, EventKind, Lane, Listing, Status
+from jobpilot.engine.domain import Assessment, Event, EventKind, Lane, Listing, Status
 
 URL = "https://jobs.ashbyhq.com/acme/uuid-9"
 T1, T2, T3 = (
@@ -123,11 +123,47 @@ def test_a_v1_ledger_upgrades_in_place_keeping_history(tmp_path, monkeypatch):
 
     with SQLiteLedger(path) as upgraded:
         assert (
-            upgraded._db.execute("PRAGMA user_version").fetchone()[0]
-            == SCHEMA_VERSION
-            == 2
+            upgraded._db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
         )
         assert upgraded.status(opportunity.id) is Status.APPLIED
+
+
+def test_a_v2_ledger_migrates_current_assessments_and_reopens(tmp_path):
+    from jobpilot.engine.adapters.sqlite_ledger import _MIGRATIONS
+
+    path = tmp_path / "opportunities.db"
+    with sqlite3.connect(path) as old:
+        old.executescript("\n".join(_MIGRATIONS[:2]))
+        old.execute("PRAGMA user_version = 2")
+        old.execute(
+            """INSERT INTO opportunities
+                (id, identity_key, lane, company, title, first_seen, last_seen)
+                VALUES ('opp', 'key', 'job', 'Acme', 'Engineer', ?, ?)""",
+            (T1, T2),
+        )
+        old.executemany(
+            """INSERT INTO assessments
+                (id, opportunity_id, kind, version, basis, assessed_at, result_json)
+                VALUES (?, 'opp', ?, 'version', ?, ?, '{}')""",
+            (
+                ("screen-a", "screen", "a", T1),
+                ("fit-a", "fit", "a", T1),
+                ("screen-b", "screen", "b", T2),
+            ),
+        )
+
+    with SQLiteLedger(path) as upgraded:
+        assert upgraded.latest_assessment("opp", "screen").id == "screen-b"
+        assert upgraded.latest_assessment("opp", "fit").id == "fit-a"
+        cached = Assessment("opp", "screen", "version", T3, {}, "a", id="screen-a")
+        assert upgraded.record_assessment(cached) is False
+
+    with SQLiteLedger(path) as reopened:
+        assert reopened.latest_assessment("opp", "screen").id == "screen-a"
+        assert reopened.latest_assessment("opp", "fit").id == "fit-a"
+        assert (
+            reopened._db.execute("SELECT COUNT(*) FROM assessments").fetchone()[0] == 3
+        )
 
 
 def test_postings_keep_the_latest_text_and_report_changes(ledger):
@@ -153,8 +189,6 @@ def test_postings_keep_the_latest_text_and_report_changes(ledger):
 
 
 def test_assessments_are_idempotent_append_only_and_latest_wins(ledger):
-    from jobpilot.engine.domain import Assessment
-
     opportunity = ledger.upsert(Listing("Acme", "Engineer", url=URL), seen_at=T1)
     first = Assessment(
         opportunity.id, "screen", "screen/1", T1, {"passed": True}, basis="hash-a"
@@ -171,3 +205,20 @@ def test_assessments_are_idempotent_append_only_and_latest_wins(ledger):
     assert ledger.latest_assessment(opportunity.id, "fit") is None
     with pytest.raises(sqlite3.IntegrityError, match="append-only"):
         ledger._db.execute("DELETE FROM assessments")
+
+
+def test_assessment_rolls_back_when_current_pointer_cannot_be_set(ledger):
+    opportunity = ledger.upsert(Listing("Acme", "Engineer", url=URL), seen_at=T1)
+    assessment = Assessment(
+        opportunity.id, "screen", "version", T1, {"passed": True}, basis="hash"
+    )
+    ledger._db.execute(
+        """CREATE TRIGGER reject_current BEFORE INSERT ON current_assessments
+        BEGIN SELECT RAISE(ABORT, 'pointer refused'); END"""
+    )
+
+    with pytest.raises(sqlite3.IntegrityError, match="pointer refused"):
+        ledger.record_assessment(assessment)
+
+    assert ledger.latest_assessment(opportunity.id, "screen") is None
+    assert ledger._db.execute("SELECT COUNT(*) FROM assessments").fetchone()[0] == 0

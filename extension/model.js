@@ -1,6 +1,6 @@
 // Local domain storage. UI callers use the worker broker so multiple panels
 // cannot overwrite one another's application/resume read-modify-write updates.
-import { RUN_LIMIT, sanitizeRun } from './diagnostics.js';
+import { RUN_LIMIT, redactStoredRun, sanitizeRun } from './diagnostics.js';
 export const APPLICATION_STATUSES = ["started", "submitted", "interview", "rejected", "offer", "withdrawn"];
 export const SCHEMA_VERSION = 1;
 const KEYS = { profile: "jobpilot_profile_v1", applications: "jobpilot_applications_v1", resumes: "jobpilot_resumes_v1" };
@@ -75,7 +75,7 @@ function profileData(value) {
   }));
   return result;
 }
-function hasProfile(profile) {
+export function hasProfile(profile) {
   return PROFILE_FIELDS.some((key) => Boolean(profile[key])) || profile.work_authorized !== null ||
     profile.requires_sponsorship !== null || profile.work_history.length > 0 || profile.education.length > 0;
 }
@@ -246,7 +246,7 @@ export async function initializeLocalData() {
 }
 
 const handlers = {
-  async listRuns() { return read(RUNS_STORAGE, []); },
+  async listRuns() { return (await read(RUNS_STORAGE, [])).map(redactStoredRun); },
   async saveRun(value) {
     object(value, 'Run');
     const id = identifier(value.id);

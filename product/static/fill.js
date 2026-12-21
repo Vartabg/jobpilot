@@ -17,7 +17,7 @@
       .trim();
   }
   var DENY =
-    /reference|emergency|previous|prior|former|school|university|college|citizenship|passport|password|referral|referred|employer|salary|cover letter|describe|explain/;
+    /reference|emergency|previous|prior|former|school|university|college|citizen|nationality|eligib|work authori[sz]ation|authori[sz]ed to work|sponsor|consent|declaration|acknowledg|signature|passport|password|referral|referred|employer|salary|cover letter|describe|explain/;
   var AC = {
     "given-name": "first_name",
     "family-name": "last_name",
@@ -171,6 +171,7 @@
     if (
       DENY.test(String(label || "").toLowerCase()) ||
       DENY.test(String(el.name || "").toLowerCase()) ||
+      DENY.test(String(el.id || "").toLowerCase()) ||
       sectionBad(el)
     )
       return null;
@@ -184,7 +185,6 @@
       if (last.indexOf("tel-") === 0 || last === "country") return null;
       if (AC[last]) return val(AC[last]);
     }
-    var n = nid(el.name) + "|" + nid(el.id);
     for (var k in IDS) {
       if (nid(el.name) === k || nid(el.id) === k) return val(IDS[k]);
     }
@@ -268,11 +268,27 @@
     } catch (e) {}
     return n;
   }
+  function owner(el) {
+    return el.form || el.closest("[role=form], #application-form") || document;
+  }
+  function unrelated(form) {
+    if (form === document) return false;
+    var heading = form.querySelector("h1,h2,h3,legend,button[type=submit]");
+    var title = [form.id, form.getAttribute("name"), form.getAttribute("aria-label"),
+      heading && heading.textContent].join(" ");
+    return /sign[ _-]?up|sign[ _-]?in|login|newsletter|subscri|job[ _-]?alerts?|search/i.test(title);
+  }
   var n = 0;
   try {
-    var els = document.querySelectorAll("input");
+    var els = Array.from(document.querySelectorAll("input")).filter(function (el) {
+      return /^(text|email|tel|url)$/.test(el.type) && !el.disabled && !el.readOnly &&
+        vis(el) && el.form === el.closest("form") && !unrelated(owner(el)) && !!pick(el, labelOf(el));
+    });
+    var forms = new Set(els.map(owner));
+    if (forms.size !== 1) return report(0);
     for (var i = 0; i < els.length; i++) {
       var el = els[i];
+      if (!el.isConnected || !forms.has(owner(el))) continue;
       var t = str(el.type || "text").toLowerCase();
       if (t !== "text" && t !== "email" && t !== "tel" && t !== "url") continue;
       if (el.disabled || el.readOnly) continue;

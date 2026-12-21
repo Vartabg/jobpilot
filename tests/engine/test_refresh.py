@@ -17,6 +17,7 @@ from jobpilot.engine.domain import (
     Status,
     Workplace,
 )
+from jobpilot.engine.service.ranking import rank_opportunities
 from jobpilot.engine.service.refresh import refresh
 
 T1, T2, T3 = (
@@ -102,6 +103,22 @@ def test_changed_rules_are_screened_again(ledger):
     )
     report = refresh(ledger, FakeBoards(posting("a")), [BOARD], homebody, now=T2)
     assert report.failed == 1
+    assert ledger._db.execute("SELECT COUNT(*) FROM assessments").fetchone()[0] == 2
+
+
+@pytest.mark.parametrize(
+    "first, second", [(Remote.US, Remote.NONE), (Remote.NONE, Remote.US)]
+)
+def test_restored_rules_reactivate_cached_screening(ledger, first, second):
+    for remote, now in zip((first, second, first), (T1, T2, T3), strict=True):
+        settings = Settings(rules=Rules(location=LocationRules(remote=remote)))
+        report = refresh(ledger, FakeBoards(posting("a")), [BOARD], settings, now=now)
+        role = by_id(ledger)["a"]
+        assessment = ledger.latest_assessment(role.id, SCREEN)
+        should_pass = remote is Remote.US
+        assert bool(report.passed) is should_pass
+        assert Screening.from_dict(assessment.result).passed is should_pass
+        assert bool(rank_opportunities(ledger)) is should_pass
     assert ledger._db.execute("SELECT COUNT(*) FROM assessments").fetchone()[0] == 2
 
 

@@ -75,27 +75,52 @@ class Store:
         return self.tracked(row)
 
     def update_job(self, job_id: str, update: JobUpdate) -> TrackedJob:
+        supplied = update.model_dump(exclude_unset=True)
         with self.connect() as db:
-            result = db.execute(
-                "UPDATE jobs SET status=?,note=?,follow_up=? WHERE id=?",
-                (update.status, update.note, update.follow_up, job_id),
-            )
-            if not result.rowcount:
+            row = db.execute(
+                """
+                UPDATE jobs SET status=COALESCE(?, status), note=COALESCE(?, note),
+                    follow_up=COALESCE(?, follow_up)
+                WHERE id=?
+                RETURNING *
+                """,
+                (
+                    supplied.get("status"),
+                    supplied.get("note"),
+                    supplied.get("follow_up"),
+                    job_id,
+                ),
+            ).fetchone()
+            if row is None:
                 raise KeyError(job_id)
-        return self.job(job_id)
+            return self.tracked(row)
 
     def save_draft(self, draft: Draft) -> Draft:
+        """Replace a draft with an explicit edit."""
+        return self._write_draft(draft, replace=True)
+
+    def save_generated_draft(self, draft: Draft) -> Draft:
+        """Insert a new draft, or return the draft another request saved first."""
+        return self._write_draft(draft, replace=False)
+
+    def _write_draft(self, draft: Draft, *, replace: bool) -> Draft:
         self.job(draft.job_id)
+        on_conflict = "UPDATE SET payload=excluded.payload" if replace else "NOTHING"
         with self.connect() as db:
-            db.execute(
-                "INSERT INTO drafts VALUES (?,?) ON CONFLICT(job_id) DO UPDATE SET payload=excluded.payload",
+            cursor = db.execute(
+                f"INSERT INTO drafts (job_id, payload) VALUES (?, ?) ON CONFLICT(job_id) DO {on_conflict}",
                 (draft.job_id, draft.model_dump_json()),
             )
-            db.execute(
-                "UPDATE jobs SET status='prepared' WHERE id=? AND status='saved'",
-                (draft.job_id,),
-            )
-        return draft
+            if cursor.rowcount:
+                db.execute(
+                    "UPDATE jobs SET status='prepared' WHERE id=? AND status='saved'",
+                    (draft.job_id,),
+                )
+                return draft
+            row = db.execute(
+                "SELECT payload FROM drafts WHERE job_id=?", (draft.job_id,)
+            ).fetchone()
+            return Draft.model_validate_json(row[0])
 
     def draft(self, job_id: str) -> Draft:
         with self.connect() as db:

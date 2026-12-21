@@ -31,7 +31,7 @@ JobPilot handles the repetitive parts so you can focus on the conversations that
 | Find open jobs at specific companies | Scans company hiring portals (Greenhouse, Lever, Ashby) for roles that match your background |
 | Know if a job is worth applying to | Scores any job posting against your profile — tells you your match % and what's missing |
 | Stop rewriting your resume from scratch | Generates a tailored resume draft for each role in minutes |
-| Not miss important fields on applications | Suggests answers as you fill out forms, pauses before submit so you stay in control |
+| Not miss important fields on applications | Suggests answers while you fill out the form and submit it yourself |
 
 **What it won't do:** Apply for you without your review. You always see what's being submitted before anything happens. You're in the loop at every step.
 
@@ -130,7 +130,10 @@ jobpilot profile          Set up or update your profile (name, resume, experienc
 jobpilot scan             Find open roles at companies using Greenhouse, Lever, or Ashby
 jobpilot score            Score a job description against your profile
 jobpilot resume           Generate a tailored resume for a specific role
-jobpilot start            Connect to Chrome and get help filling out applications
+jobpilot serve            Start the private dashboard and print a sign-in link
+jobpilot queue --fresh    Show jobs after checking your application history
+jobpilot apply JOB_ID     View manual steps and record an employer-confirmed application
+jobpilot start            Watch Chrome for application questions in read-only mode
 jobpilot doctor           Check that everything is working correctly
 jobpilot history          See your application history
 jobpilot stats            See your application stats

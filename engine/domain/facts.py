@@ -172,15 +172,21 @@ def required_languages(title: str, text: str) -> set[str]:
 
 # ----- travel and pay ----------------------------------------------------------
 
+_TRAVEL_PERCENT = r"(?<!\d)\d{1,3}(?:\s*%?\s*(?:[-–—]|\bto\b)\s*\d{1,3})?\s*%"
 _TRAVEL = re.compile(
-    r"travel[^.\n]{0,60}?(\d{1,3})\s*%|(\d{1,3})\s*%[^.\n]{0,40}?travel",
+    rf"\btravel\b[^.\n]{{0,60}}?({_TRAVEL_PERCENT})|"
+    rf"({_TRAVEL_PERCENT})[^.\n]{{0,40}}?\btravel\b",
     re.IGNORECASE,
 )
 
 
 def travel_percent(text: str) -> int | None:
     """The most travel a posting mentions, as a percent, or None."""
-    values = [int(a or b) for a, b in _TRAVEL.findall(text)]
+    values = [
+        int(value)
+        for after, before in _TRAVEL.findall(text)
+        for value in re.findall(r"\d+", after or before)
+    ]
     values = [value for value in values if 0 <= value <= 100]
     return max(values) if values else None
 

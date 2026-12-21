@@ -796,10 +796,10 @@ def start(
     port: int = typer.Option(9222, help="Chrome debugging port"),
     watch: bool = typer.Option(True, help="Stay connected and watch for applications"),
     mode: str = typer.Option(
-        "semi-auto", help="Autonomy: suggest, semi-auto, full-auto"
+        "suggest", help="Legacy mode preference. Watching is always read-only."
     ),
 ):
-    """Connect to Chrome and start assisting with job applications"""
+    """Watch Chrome and suggest answers. You fill, upload and submit manually."""
     try:
         set_autonomy_mode(AutonomyMode(mode))
     except ValueError as exc:
@@ -811,7 +811,7 @@ def start(
     console.print(
         Panel.fit(
             f"[bold cyan]🚀 JobPilot Smart Dashboard[/bold cyan]\n"
-            f"[dim]Mode: {mode} | Strategy: LinkedIn Fast-Track[/dim]\n"
+            f"[dim]Mode: {mode} | Read-only assistance[/dim]\n"
             f"[dim]Status: [green]Active & Monitoring[/green][/dim]",
             border_style="cyan",
         )
@@ -1508,28 +1508,35 @@ def queue(
     ),
 ):
     """Scan ATS boards, score jobs, and open the apply dashboard."""
-    import subprocess
+    import webbrowser
+    from contextlib import redirect_stdout
     from dataclasses import asdict
 
-    from jobpilot.core.queue_builder import build_queue, load_queue, save_queue
+    from jobpilot.core.queue_builder import (
+        build_queue,
+        load_queue,
+        reconcile_queue_with_tracker,
+        save_queue,
+    )
+    from jobpilot.core.server_auth import running_dashboard_url
     from jobpilot.ui.terminal_board import BoardFilters, render_board
 
-    dashboard_path = Path(__file__).parent / "ui" / "dashboard.html"
-
-    # JSON mode: emit raw queue (respecting --fresh and --limit) and exit.
-    # Designed for cross-agent / scripting use without dashboard/UI side effects.
+    cached = not refresh and (DATA_DIR / "queue.json").exists()
     if as_json:
-        if refresh or not (DATA_DIR / "queue.json").exists():
-            jobs = build_queue(limit=limit)
-            save_queue(jobs)
-        else:
-            jobs = load_queue()
+        # Keep scanner and reconciliation messages out of the JSON stream.
+        with redirect_stdout(sys.stderr):
+            if cached:
+                reconcile_queue_with_tracker()
+                jobs = load_queue()
+            else:
+                jobs = build_queue(limit=limit)
+                save_queue(jobs)
         view = [j for j in jobs if j.status == "queued"] if fresh else jobs
-        view = view[:limit]
-        console.print_json(data=[asdict(j) for j in view])
+        typer.echo(json.dumps([asdict(j) for j in view[:limit]]))
         return
 
-    if not refresh and (DATA_DIR / "queue.json").exists():
+    if cached:
+        reconcile_queue_with_tracker()
         jobs = load_queue()
         queued = [j for j in jobs if j.status == "queued"]
         console.print(
@@ -1559,132 +1566,81 @@ def queue(
             ),
         )
 
-    if open_dashboard and dashboard_path.exists():
-        subprocess.run(["open", str(dashboard_path)], check=False)
-        console.print(
-            "[green]✓ Web dashboard opened — or run [cyan]jobpilot board --watch[/cyan] in another tab[/green]"
-        )
-    elif not dashboard_path.exists():
-        console.print(f"[yellow]Dashboard not found at {dashboard_path}[/yellow]")
-
-
-async def _neutralize_staged_tab(port: int, url: str | None) -> None:
-    """Best-effort: navigate a just-filled, un-submitted tab to about:blank.
-
-    Runs after a declined submit-confirm so a live, submit-ready form is
-    never left sitting in the browser (see the 2026-06-03 Tread incident —
-    JobPilot's own prompt was declined, but the application still ended up
-    submitted). Swallows all errors; this is cleanup, not something that
-    should ever fail the CLI command that called it.
-    """
-    try:
-        bridge = await connect_to_chrome(port)
-        if not bridge:
-            return
-        try:
-            await bridge.neutralize_page(url)
-        finally:
-            await bridge.disconnect()
-    except Exception as e:
-        logger.warning("Tab neutralize skipped: %s", e)
+    if open_dashboard:
+        dashboard_url = running_dashboard_url()
+        if not dashboard_url or not webbrowser.open(dashboard_url):
+            console.print(
+                "Run [cyan]jobpilot serve[/cyan] and open the private link it prints."
+            )
 
 
 @app.command()
 def apply(
-    job_id: str = typer.Argument(
-        ..., help="Job ID from the queue (shown in dashboard or 'jobpilot queue')"
-    ),
-    port: int = typer.Option(9222, help="Chrome debugging port"),
+    job_id: str = typer.Argument(..., help="Job ID from the queue"),
+    port: int = typer.Option(9222, hidden=True),
     dry_run: bool = typer.Option(
-        False, "--dry-run", help="Show what would be filled without filling"
+        False, "--dry-run", help="Preview without recording anything"
     ),
     claim_approved: bool = typer.Option(
-        False,
-        "--claim-approved",
-        help="Use only if you've already approved staging this Claude-ready target",
+        False, "--claim-approved", help="Use only for an already approved target"
+    ),
+    show_contact: bool = typer.Option(
+        False, "--show-contact", help="Print saved contact details for manual copying"
     ),
 ):
-    """Auto-fill a job application. Stops before submit — you approve."""
-    from jobpilot.core.form_filler import fill_application
-    from jobpilot.core.queue_builder import get_job, update_job_status
+    """Prepare for a manual application and record an employer-confirmed submission."""
+    from jobpilot.core.queue_builder import get_job, record_confirmed_application
 
     job = get_job(job_id)
     if not job:
-        console.print(
-            f"[red]Job '{job_id}' not found in queue. Run 'jobpilot queue' first.[/red]"
-        )
+        console.print("Job not found. Run 'jobpilot queue' first.")
         raise typer.Exit(1)
 
-    if job.status in {"applied", "submitted"}:
-        console.print(
-            f"[yellow]Already applied to {job.title} @ {job.company}[/yellow]"
-        )
-        if not typer.confirm("Apply again anyway?"):
-            raise typer.Exit(0)
-
-    console.print(
-        Panel.fit(
-            f"[bold cyan]{job.title}[/bold cyan]\n"
-            f"[white]{job.company}[/white]  •  {job.location}\n"
-            f"[dim]{job.url}[/dim]\n"
-            f"[bold]Fit Score: {job.fit_score}/100[/bold]  •  Track: {job.track}",
-            border_style="cyan",
-            title="Applying to",
-        )
-    )
-
+    console.print(f"{job.title} @ {job.company}  •  {job.location}", markup=False)
+    console.print(f"Fit {job.fit_score}/100  •  {job.track}", markup=False)
+    console.print(job.url, markup=False, soft_wrap=True)
     if dry_run:
-        console.print(
-            "[dim]Dry run — no form filling. Pass without --dry-run to apply.[/dim]"
-        )
-        raise typer.Exit(0)
+        console.print("Dry run. No browser activity or history update.")
+        return
 
     _enforce_claim_lock(job, claim_approved=claim_approved)
+    status = get_application_tracker().get_status(job.url) or job.status
+    if status in {"applied", "submitted", "interview", "rejected"}:
+        console.print(f"Already recorded as {status}. Check history first.")
+        return
 
-    profile = get_profile_store().load()
-
-    console.print("[cyan]Starting LLM form filler...[/cyan]")
     console.print(
-        "[dim]Chrome will navigate to the job page. Watch it fill the form.[/dim]"
+        "Open the link in your own browser. Review the role, paste your answers, "
+        "choose the correct résumé and submit yourself. JobPilot will not interact with the form."
     )
-    console.print(
-        "[yellow]⚠  It will STOP before submitting. You approve in this terminal.[/yellow]\n"
-    )
+    if show_contact:
+        profile = get_profile_store().load()
+        for label, value in (
+            ("Name", f"{profile.first_name} {profile.last_name}".strip()),
+            ("Email", profile.email),
+            ("Phone", profile.phone),
+            ("LinkedIn", profile.linkedin_url),
+            ("Portfolio", profile.portfolio_url),
+        ):
+            if value:
+                console.print(f"{label}  {value}", markup=False)
 
-    result = asyncio.run(
-        fill_application(
-            job_url=job.url,
-            job_title=job.title,
-            company=job.company,
-            profile=profile,
-            cdp_port=port,
-        )
-    )
+    if not typer.confirm(
+        "Has the employer confirmed this application by page, email or portal?",
+        default=False,
+    ):
+        console.print("No confirmation recorded. Job stays in the queue.")
+        return
 
-    if not result.success:
-        console.print(f"[red]Form filler failed: {result.error}[/red]")
+    try:
+        recorded = record_confirmed_application(job)
+    except ValueError as exc:
+        console.print(str(exc), markup=False)
+        raise typer.Exit(1) from exc
+    if recorded is None:
+        console.print("Application saved in history. Refresh to reconcile the queue.")
         raise typer.Exit(1)
-
-    console.print("\n[bold green]✓ Form filled. Review what was filled:[/bold green]")
-    for f in result.filled_fields:
-        console.print(f"  [green]•[/green] {f}")
-
-    console.print("\n[bold yellow]Review the form in Chrome now.[/bold yellow]")
-    console.print("Make any corrections in the browser, then come back here.\n")
-
-    confirmed = typer.confirm(
-        "Everything looks good? Submit the application?", default=False
-    )
-
-    if confirmed:
-        console.print("[cyan]Go to Chrome and click the Submit button.[/cyan]")
-        console.print("[dim](JobPilot never auto-submits — that's your call.)[/dim]")
-        input("Press Enter once you've submitted in Chrome...")
-        update_job_status(job_id, "applied")
-        console.print("[bold green]🎊 Marked as applied! Keep going.[/bold green]")
-    else:
-        console.print("[dim]Not submitted. Job stays in queue.[/dim]")
-        asyncio.run(_neutralize_staged_tab(port, result.final_url))
+    console.print("[green]Application recorded in history and queue.[/green]")
 
 
 @app.command()

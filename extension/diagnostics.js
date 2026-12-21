@@ -24,6 +24,7 @@ export const REASONS = {
   frame_changed: 'The form changed or disconnected before this frame returned its result. Inspect the current page before retrying.',
   frame_failed: 'This frame could not return a result. Click the JobPilot icon on the application tab, then inspect the current page.',
   page_changed: 'The application page changed. Review the fields already filled, then inspect the new page.',
+  changed_target: 'The tab or job changed. Open Attach résumé again on the intended application.',
   wrong_job: 'The current tab is a different job from your saved draft. Capture this tab before filling or attaching a résumé.',
   wrong_document: 'This tab changed to a different job before the action started. Capture the current tab before retrying.',
   form_exception: 'This form stopped before returning a result. Inspect the page before retrying; existing answers will be preserved.',
@@ -56,6 +57,9 @@ const timestamp = (value, fallback) => Number.isNaN(Date.parse(value)) ? fallbac
 const TYPES = ['text', 'email', 'tel', 'url', 'number', 'date', 'month', 'textarea', 'select', 'combobox', 'radio', 'checkbox', 'choice', 'file'];
 
 function label(value) {
+  // A filename can include spaces or names. Drop the entire label before
+  // truncating it, since a prefix could retain the name without its extension.
+  if (typeof value === 'string' && /\.(pdf|docx?|rtf|odt|txt|jpe?g|png|zip|xlsx?|pptx?)(?:\b|$)/i.test(value)) return 'File attachment';
   return typeof value === 'string' ? value.slice(0, 500)
     .replace(/https?:\/\/\S+|data:\S+/gi, '[link omitted]')
     .replace(/[\w.+-]+@[\w.-]+\.[a-z]{2,}/gi, '[email omitted]')
@@ -82,6 +86,39 @@ function jobUrl(value) {
   } catch { return {url: '', provider: 'Manual'}; }
 }
 
+function safeRow(row) {
+  const file = row?.type === 'file' || code(row?.reason) === 'separate_resume';
+  return {label: file ? 'File attachment' : label(row?.label) || 'Unlabeled field',
+    ...(TYPES.includes(row?.type) ? {type: row.type} : {}),
+    ...(row?.reason ? {reason: code(row.reason)} : {})};
+}
+
+// Runs from earlier releases were bounded and classified at capture time.
+// Redact their labels on read, including when exported before the next save.
+export function redactStoredRun(run) {
+  return {...run, title:label(run.title), company:label(run.company),
+    frames:array(run.frames).map(frame => ({...frame,
+      failed:array(frame.failed).map(safeRow), required:array(frame.required).map(safeRow),
+      skipped:array(frame.skipped).map(safeRow), filled:array(frame.filled).map(safeRow)}))};
+}
+
+function classify(report, status) {
+  if (report.error || array(report.warnings).length || ['partial','interrupted'].includes(status)) return 'problem';
+  let manual = false;
+  for (const frame of array(report.frames)) {
+    if (frame?.error || array(frame?.failed).length || array(frame?.warnings).length
+        || ['partial','interrupted'].includes(frame?.status)
+        || ['failed','no-target','prepared'].includes(frame?.resume?.status)) return 'problem';
+    if (array(frame?.required).length) manual = true;
+    for (const row of array(frame?.skipped)) {
+      const reason = code(row?.reason);
+      if (['unmapped_question','history_mapping','history_context','unknown'].includes(reason)) return 'problem';
+      if (['missing_profile','missing_history','manual_answer','date_format'].includes(reason)) manual = true;
+    }
+  }
+  return manual ? 'manual' : 'ok';
+}
+
 export function sanitizeRun(input, previous = null, version = '') {
   const report = input.report || {};
   const now = new Date().toISOString();
@@ -91,9 +128,7 @@ export function sanitizeRun(input, previous = null, version = '') {
     const kept = source.slice(0, remaining);
     remaining -= kept.length;
     truncated ||= kept.length !== source.length;
-    return kept.map(row => ({label: label(row?.label) || 'Unlabeled field',
-      ...(TYPES.includes(row?.type) ? {type: row.type} : {}),
-      ...(row?.reason ? {reason: code(row.reason)} : {})}));
+    return kept.map(safeRow);
   };
   const frames = array(report.frames).slice(0, 8).map(frame => ({
     frameId: Number.isInteger(frame?.frameId) ? frame.frameId : 0,
@@ -106,18 +141,13 @@ export function sanitizeRun(input, previous = null, version = '') {
   }));
   const status = choices(report.status, ['running', 'complete', 'partial', 'interrupted'], 'interrupted');
   const warnings = array(report.warnings).slice(0, 10).map(code);
-  const problem = Boolean(report.error || warnings.length || ['partial', 'interrupted'].includes(status) || frames.some(frame =>
-    frame.error || frame.failed.length || frame.warnings.length || ['partial', 'interrupted'].includes(frame.status)
-    || ['failed', 'no-target', 'prepared'].includes(frame.resume.status)
-    || frame.skipped.some(row => ['unmapped_question', 'history_mapping', 'history_context', 'unknown'].includes(row.reason))));
-  const manual = frames.some(frame => frame.required.length || frame.skipped.some(row => ['missing_profile', 'missing_history', 'manual_answer', 'date_format'].includes(row.reason)));
   const page = jobUrl(report.pageUrl || input.job?.url);
   return {
     id: previous?.id || input.id, action: choices(input.action, ['inspect', 'details', 'resume'], 'inspect'),
     version: previous ? previous.version : input.legacy === true ? '' : (/^\d+(?:\.\d+){1,3}$/.test(version) ? version : ''),
     startedAt: previous?.startedAt || timestamp(input.startedAt, now), updatedAt: now,
     ...page, company: label(input.job?.company), title: label(input.job?.title),
-    status, health: status === 'running' ? 'running' : problem ? 'problem' : manual ? 'manual' : 'ok',
+    status, health: status === 'running' ? 'running' : classify(report, status),
     reported: previous?.reported === true, resolved: previous?.resolved === true,
     warnings, ...(report.error ? {error: code(report.error)} : {}), frames,
     truncated: truncated || array(report.frames).length > frames.length,

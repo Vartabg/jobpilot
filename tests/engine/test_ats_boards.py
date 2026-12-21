@@ -11,7 +11,9 @@ from jobpilot.engine.adapters.ats_boards import (
     parse_greenhouse,
     parse_lever,
 )
-from jobpilot.engine.domain import BoardTarget, Workplace
+from jobpilot.engine.adapters.sqlite_ledger import SQLiteLedger
+from jobpilot.engine.domain import BoardTarget, Settings, Status, Workplace
+from jobpilot.engine.service.refresh import refresh
 
 GREENHOUSE = {
     "jobs": [
@@ -193,3 +195,68 @@ def test_tokens_stored_url_encoded_are_not_encoded_twice():
     ((url, _),) = session.calls
     assert url.endswith("/job-board/P-1%20AI?includeCompensation=true")
     assert not result.error
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        None,
+        {"id": "old", "title": ""},
+        {"id": "old", "title": "Engineer", "jobUrl": "https://[invalid"},
+        {"id": "old", "title": "Engineer", "jobUrl": "javascript:void(0)"},
+        {"id": "old", "title": "Engineer", "secondaryLocations": 42},
+        {"id": "old", "title": "Engineer", "secondaryLocations": [None]},
+    ],
+)
+def test_partial_inventory_retains_usable_postings(broken):
+    payload = {"jobs": [broken, {"id": "valid", "title": "Engineer"}]}
+    result, _ = fetch(FakeResponse(body=json.dumps(payload).encode()))
+    assert "inventory is incomplete" in result.error
+    assert [p.listing.provider_job_id for p in result.postings] == ["valid"]
+
+
+def test_partial_board_does_not_close_missing_roles_on_that_board(tmp_path):
+    other = BoardTarget("ashby", "other")
+    inventories = {
+        "gamma": {"jobs": [{"id": "old", "title": "Engineer"}]},
+        "other": {"jobs": [{"id": "elsewhere", "title": "Engineer"}]},
+    }
+
+    class InventorySession(FakeSession):
+        def get(self, url, **options):
+            board = url.split("?")[0].rsplit("/", 1)[-1]
+            return FakeResponse(body=json.dumps(inventories[board]).encode())
+
+    boards = HttpBoards(InventorySession())
+    with SQLiteLedger.in_data_dir(tmp_path) as ledger:
+        targets = [GAMMA, other]
+        initial = refresh(
+            ledger, boards, targets, Settings(), now="2026-12-17T00:00:00Z"
+        )
+        assert initial.new_roles == 2
+
+        inventories["gamma"] = {"jobs": [None, {"id": "new", "title": "Engineer"}]}
+        inventories["other"] = {"jobs": []}
+        partial = refresh(
+            ledger, boards, targets, Settings(), now="2026-12-18T00:00:00Z"
+        )
+        roles = {role.provider_job_id: role.id for role in ledger.opportunities()}
+        assert len(partial.failed_boards) == 1
+        assert partial.failed_boards[0].startswith("ashby:gamma")
+        assert (partial.new_roles, partial.closed) == (1, 1)
+        assert ledger.status(roles["new"]) is Status.NEW
+        assert ledger.status(roles["old"]) is Status.NEW
+        assert ledger.status(roles["elsewhere"]) is Status.CLOSED
+
+        inventories["gamma"] = {"jobs": []}
+        empty = refresh(ledger, boards, targets, Settings(), now="2026-12-19T00:00:00Z")
+        assert empty.failed_boards == []
+        assert empty.closed == 2
+        assert ledger.status(roles["old"]) is Status.CLOSED
+
+        inventories["gamma"] = {"jobs": [{"id": "old", "title": "Engineer"}, None]}
+        returned = refresh(
+            ledger, boards, targets, Settings(), now="2026-12-20T00:00:00Z"
+        )
+        assert returned.reopened == 1
+        assert ledger.status(roles["old"]) is Status.NEW

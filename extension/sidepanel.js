@@ -1,10 +1,10 @@
 import {
-  getProfile, saveProfile, listResumes, addResume, getResume, deleteResume,
+  getProfile, hasProfile, saveProfile, listResumes, addResume, getResume, deleteResume,
   listApplications, saveApplication, updateApplication, findApplication,
   exportData, importData, normalizeJobUrl,
   listRuns, saveRun, updateRun,
 } from './model.js';
-import { captureCurrentJob, runCurrentAction } from './actions.js';
+import { applicationTarget, captureCurrentJob, runCurrentAction } from './actions.js';
 import { REASONS } from './diagnostics.js';
 
 const UI_KEY = 'jobpilot_ui_v1';
@@ -23,6 +23,7 @@ const state = {
   job: { title: '', company: '', url: '', notes: '', provider: '', supported: null },
   report: null, tab: 'apply', busy: false, pendingImport: null, dirtyProfile: false,
 };
+let pendingAttachment = null;
 let draftTimer;
 let duplicateGeneration = 0;
 
@@ -41,6 +42,7 @@ function showNotice(message, kind = 'success') {
 }
 
 function friendlyError(error) {
+  if (error?.message === REASONS.wrong_job) return 'Different job. Use More → Job → Capture tab first.';
   return typeof error?.message === 'string' && error.message.trim()
     ? error.message : 'The action could not be completed. Please try again.';
 }
@@ -138,8 +140,6 @@ async function perform(task) {
 }
 
 function updateActionButtons() {
-  const resume = state.resumes.find(item => item.id === state.selectedResumeId);
-  $('#attach-resume').disabled = state.busy || !resume || Boolean(resume.missingFile);
   $('#report-problem').disabled = state.busy || !state.runs.some(run => run.id === state.report?.diagnosticId);
 }
 
@@ -199,12 +199,12 @@ async function checkDuplicate() {
 function renderProfileSummary() {
   const container = $('#profile-summary');
   const name = [state.profile.first_name, state.profile.last_name].filter(Boolean).join(' ');
-  const hasProfile = Boolean(name || state.profile.email || state.profile.work_history?.length);
-  const text = hasProfile
+  const hasDetails = hasFillDetails();
+  const text = hasDetails
     ? [name || 'Saved profile', state.profile.email || ''].filter(Boolean).join(' · ')
     : 'Add your profile to fill application fields.';
   container.replaceChildren(element('span', '', text));
-  const edit = element('button', 'text-button', hasProfile ? 'Edit' : 'Add profile');
+  const edit = element('button', 'text-button', hasDetails ? 'Edit' : 'Add profile');
   edit.type = 'button';
   edit.addEventListener('click', () => switchTab('profile'));
   container.append(edit);
@@ -494,12 +494,86 @@ async function checkpointRun(action, job) {
   }
 }
 
-async function runAction(action) {
+function hasFillDetails() {
+  return hasProfile({...state.profile, selected_resume_id: ''});
+}
+
+function openProfile(control) {
+  $('#more').open = true;
+  switchTab('profile');
+  $(control).focus();
+  $(control).scrollIntoView({block:'center'});
+}
+
+function updatePicker() {
+  const file = state.resumes.find(item => item.id === $('#resume-choice').value && !item.missingFile);
+  $('#chosen-filename').textContent = file?.name || '';
+  $('#confirm-attach').disabled = !file || !pendingAttachment;
+}
+
+async function chooseAttachment() {
+  if (!state.resumes.some(item => !item.missingFile)) {
+    openProfile('#resume-upload');
+    showNotice('Add a PDF, then choose Attach résumé.', 'info');
+    return;
+  }
   await perform(async () => {
-    if (state.dirtyProfile && action === 'details') {
-      showNotice('Save your profile changes before filling details.', 'info');
-      return;
-    }
+    const {tab, url} = await applicationTarget(state.job.url);
+    pendingAttachment = {tabId:tab.id, url:url.href, draft:state.job.url};
+    $('#resume-destination').textContent = url.hostname;
+    const choices = $('#resume-choice');
+    choices.replaceChildren(...Array.from($('#apply-resume').options, option=>option.cloneNode(true)));
+    choices.value = state.selectedResumeId;
+    updatePicker();
+    $('#resume-picker').showModal();
+  });
+}
+
+function confirmAttachment() {
+  const target = pendingAttachment, id = $('#resume-choice').value;
+  if (state.busy || !target || !id) return;
+  $('#resume-picker').close();
+  if (target.draft !== state.job.url) {
+    showNotice('The saved job changed. Choose the résumé again.', 'error');
+    return;
+  }
+  state.selectedResumeId = id;
+  $('#apply-resume').value = id;
+  return runAction('resume', target);
+}
+
+function actionSummary(report, action) {
+  const frames = safeReportFrames(report);
+  if (action === 'resume' && frames.some(frame => frame.resume?.status === 'failed')) {
+    return 'Upload failed. Check the application page.';
+  }
+  if (['partial','interrupted'].includes(report.status)) {
+    return 'Check the form before retrying. See More → Job for details.';
+  }
+  if (action === 'resume') {
+    const result = frames.find(frame => frame.resume?.status !== 'not-requested' && frame.resume);
+    return {
+      accepted:'The page shows the résumé. Review it before submitting.',
+      prepared:'File selected. Check that the page accepted it.',
+      'already-attached':'The existing attachment was kept.',
+      'no-target':'No unique résumé field. Attach the file manually.',
+      failed:'The upload failed. Check the application page.',
+    }[result?.resume.status] || 'Check the attachment on the page.';
+  }
+  const required = frames.reduce((count,frame)=>count+(frame.required?.length || 0),0);
+  const filled = frames.reduce((count,frame)=>count+(frame.filled?.length || 0),0);
+  const remaining = required ? required + ' required. See More → Job.' : 'Review the form.';
+  return (action === 'details' ? filled + ' filled. ' : '') + remaining;
+}
+
+async function runAction(action, attachmentTarget) {
+  if (action === 'details' && (state.dirtyProfile || !hasFillDetails())) {
+    showNotice(state.dirtyProfile ? 'Save your changes before filling.' : 'Add your details and save your profile first.', 'info');
+    openProfile(state.dirtyProfile ? '#save-profile' : '[name="first_name"]');
+    return;
+  }
+  await perform(async () => {
+    showNotice(action === 'details' ? 'Filling details…' : action === 'resume' ? 'Attaching résumé…' : 'Inspecting fields…', 'info');
     const checkedAt = new Date().toISOString();
     const diagnosticId = crypto.randomUUID();
     const job = {...state.job};
@@ -515,7 +589,7 @@ async function runAction(action) {
       const resume = action === 'resume' ? await getResume(state.selectedResumeId) : null;
       if (action === 'resume' && (!resume?.dataUrl || resume.metadata?.missingFile)) throw new Error('Choose a résumé with a local file first.');
       report = await runCurrentAction(action, state.profile, resume, {
-        expectedUrl: job.url,
+        expectedUrl: job.url, attachmentTarget,
         onProgress: async progress => {
           state.report = {...progress, checkedAt, startedAt: checkedAt, uiAction: action, diagnosticId};
           renderReport();
@@ -533,13 +607,9 @@ async function runAction(action) {
     state.report = { ...report, checkedAt: new Date().toISOString(), startedAt: checkedAt, uiAction: action, diagnosticId };
     const logged = await checkpointRun(action, job);
     renderReport(); await persistUi();
-    const incomplete = ['partial', 'interrupted'].includes(report.status);
-    showNotice(!logged ? 'The action finished, but its history could not be saved. Review the current report.'
-      : incomplete ? 'The action needs attention. Review the results, inspect the current page, and retry to continue.'
-      : action === 'inspect' ? 'Inspection finished. Review the fields listed below.'
-      : action === 'resume' ? 'Attachment action finished. Review its result and the application page.'
-        : 'Autofill finished. Review the exact results below.', 'info');
-    $('#report-card').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    const message = actionSummary(report, action);
+    showNotice(logged ? message : message + ' The history could not be saved.', 'info');
+    if ($('#more').open && state.tab === 'apply') $('#report-card').scrollIntoView({block: 'nearest'});
   });
 }
 
@@ -772,12 +842,22 @@ function bindEvents() {
       request_id: job.request_id || '', description: job.description || '',
     };
     renderJob(); await persistUi();
-    showNotice('Job captured. Review the role and company before saving.', 'info');
+    showNotice('Job captured. Check the role and company.', 'info');
   }));
   $('#inspect-form').addEventListener('click', () => runAction('inspect'));
   $('#fill-details').addEventListener('click', () => runAction('details'));
-  $('#attach-resume').addEventListener('click', () => runAction('resume'));
-  $('#clear-report').addEventListener('click', () => { state.report = null; renderReport(); queuePersistUi(); });
+  $('#attach-resume').addEventListener('click', chooseAttachment);
+  $('#resume-choice').addEventListener('change', updatePicker);
+  $('#cancel-attach').addEventListener('click', () => $('#resume-picker').close());
+  $('#resume-picker').addEventListener('close', () => {
+    if (!$('#resume-picker').open) pendingAttachment = null;
+  });
+  $('#manage-resumes').addEventListener('click', () => {
+    $('#resume-picker').close();
+    openProfile('#resume-upload');
+  });
+  $('#confirm-attach').addEventListener('click', confirmAttachment);
+  $('#clear-report').addEventListener('click', () => { $('#notice').hidden = true; state.report = null; renderReport(); queuePersistUi(); });
   $('#report-problem').addEventListener('click', () => perform(async () => {
     await updateRun(state.report.diagnosticId, {reported: true, resolved: false});
     state.runs = await listRuns(); renderHistory(); renderReport(); switchTab('history');
@@ -823,7 +903,7 @@ function bindEvents() {
       state.selectedResumeId = metadata?.id || state.selectedResumeId;
       renderResumes(); await persistUi();
       $('#resume-upload').value = ''; $('#resume-label').value = '';
-      showNotice('Résumé saved locally. It is ready to choose in Apply.');
+      showNotice('PDF saved. Choose Attach résumé to use it.');
     });
   });
   $('#application-filter').addEventListener('change', renderApplications);
@@ -852,10 +932,12 @@ async function init() {
     state.applications = Array.isArray(applications) ? applications : [];
     state.runs = Array.isArray(runs) ? runs : [];
     const ui = stored?.[UI_KEY];
+    $('#more').open = false;
     if (ui && typeof ui === 'object') {
       if (ui.job && typeof ui.job === 'object') state.job = { ...state.job, ...ui.job };
       state.report = ui.report && typeof ui.report === 'object' ? ui.report : null;
       if (state.report?.status === 'running') {
+        showNotice('Last action interrupted. Check the form and review More → Job.', 'info');
         state.report = {...state.report, status: 'interrupted',
           warnings: [...(Array.isArray(state.report.warnings) ? state.report.warnings : []),
             'The panel closed before this action finished. Its final result is unknown. Inspect the current page before retrying.']};

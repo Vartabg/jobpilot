@@ -832,7 +832,7 @@ def _preserve_user_edits(
     by the hygiene migration) and already preserved in the archive sidecar.
 
     `authoritative_status` lets a deliberate, programmatic status change (the
-    phone swiper marking a gig sent/passed) win over disk for those gig_ids —
+    phone swiper marking a gig saved/passed) win over disk for those gig_ids —
     otherwise disk-wins would silently revert the swipe to its old status."""
     authoritative_status = authoritative_status or {}
     disk_by_id = {r.gig_id: r for r in on_disk if r.gig_id}

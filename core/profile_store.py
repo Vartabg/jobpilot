@@ -50,8 +50,8 @@ class UserProfile(BaseModel):
     cover_letter_path: str = ""
 
     # Work Authorization
-    authorized_to_work: bool = True
-    requires_sponsorship: bool = False
+    authorized_to_work: bool | None = None
+    requires_sponsorship: bool | None = None
 
     # Mobility — controls generic relocation-question fill (profile.json flag).
     # Default False (fail-closed): Austin/remote-only per pinned rule. A missing
@@ -71,8 +71,7 @@ class UserProfile(BaseModel):
     custom_answers: dict[str, str] = Field(default_factory=dict)
 
     # EEOC self-identification answers (all optional). Keys: veteran, gender,
-    # race, disability, sexual_orientation, hispanic. Unset keys decline to
-    # self-identify. Without this field pydantic would silently drop the
+    # race, disability, sexual_orientation, hispanic. Unset keys are left unanswered. Without this field pydantic would silently drop the
     # block from profile.json on the next save.
     demographics: dict[str, str] = Field(default_factory=dict)
 
@@ -170,12 +169,9 @@ class ProfileStore:
         table.add_row("GitHub", profile.github_url or "[dim]not set[/dim]")
 
         # Work Auth
-        auth_status = (
-            "✓ Authorized" if profile.authorized_to_work else "✗ Not Authorized"
-        )
-        if profile.requires_sponsorship:
-            auth_status += " (needs sponsorship)"
-        table.add_row("Work Authorization", auth_status)
+        answers = {True: "Yes", False: "No", None: "Unknown"}
+        table.add_row("Work Authorization", answers[profile.authorized_to_work])
+        table.add_row("Needs Sponsorship", answers[profile.requires_sponsorship])
 
         # Custom Answers
         if profile.custom_answers:
