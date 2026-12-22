@@ -75,8 +75,8 @@
     const title = wrapper(el)?.querySelector(':scope > h3, :scope > h4, :scope > [role=heading]');
     return [...labels(el), labelText(title)].some(text => /^autofill from (resume|cv)$/.test(norm(text)));
   }
-  function applicantControl(el) {
-    if (el.matches(':disabled') || ashbyParser(el)) return false;
+  function applicantControl(el, {reportOnly = false} = {}) {
+    if ((!reportOnly && el.matches(':disabled')) || ashbyParser(el)) return false;
     const form = owner(el);
     // A form= attribute can associate a physical sibling with the chosen form.
     if (el.form && el.closest('form') !== el.form) return false;
@@ -88,6 +88,23 @@
       if (node === form) break;
     }
     return true;
+  }
+  // Greenhouse can disable a failed city search. Keep this read-only check
+  // separate from discovery and the inventory used to authorize writes.
+  function disabledCityGaps(root) {
+    if (!root?.isConnected || !location.hostname.endsWith('.greenhouse.io')) return [];
+    const city = /^(current location|location|location city|your location|current city|city)$/;
+    return [...root.querySelectorAll('input[role="combobox"][disabled]')]
+      .filter(el => {
+        if (owner(el) !== root || !greenhouseSelect(el) || !applicantControl(el, {reportOnly:true})
+          || !required(el) || visibleSelection(el)) return false;
+        // React Select can hide only the search input after a lookup error.
+        const control = reactControl(el);
+        const visibleWidget = visible(el) || (!el.hidden && el.type !== 'hidden' && control.classList.contains('select__control--is-disabled')
+          && visible(control) && [...el.labels].some(visible));
+        return visibleWidget && labels(el).some(label => city.test(norm(label).replace(/ required$/, '')));
+      })
+      .map(el => ({label:labelOf(el),type:'combobox'}));
   }
   function discoverScope() {
     const roots = new Set();
@@ -486,6 +503,7 @@
         }
       } else if (action==='resume') report.resume=await attachResume(resume,root);
       report.required=inventory(root,warn).filter(item => item.required && !item.answered).map(({label,type})=>({label,type}));
+      report.required.unshift(...disabledCityGaps(root));
     } catch (_) {
       report.status='interrupted'; warn('Autofill was interrupted. Review the preserved progress and inspect the form before retrying.');
     } finally {

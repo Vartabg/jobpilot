@@ -1,0 +1,138 @@
+--- a/content.js
++++ b/content.js
+@@ -749,4 +749,4 @@
+   }
+-  function applicantControl(el) {
+-    if (el.matches(':disabled') || ashbyParser(el)) return false;
++  function applicantControl(el, {reportOnly = false} = {}) {
++    if ((!reportOnly && el.matches(':disabled')) || ashbyParser(el)) return false;
+     const form = owner(el);
+@@ -762,2 +762,19 @@
+     return true;
++  }
++  // Greenhouse can disable a failed city search. Keep this read-only check
++  // separate from discovery and the inventory used to authorize writes.
++  function disabledCityGaps(root) {
++    if (!root?.isConnected || !location.hostname.endsWith('.greenhouse.io')) return [];
++    const city = /^(current location|location|location city|your location|current city|city)$/;
++    return [...root.querySelectorAll('input[role="combobox"][disabled]')]
++      .filter(el => {
++        if (owner(el) !== root || !greenhouseSelect(el) || unrelatedControl(el, {reportOnly:true})
++          || !required(el) || visibleSelection(el)) return false;
++        // React Select can hide only the search input after a lookup error.
++        const control = reactControl(el);
++        const visibleWidget = visible(el) || (!el.hidden && el.type !== 'hidden' && control.classList.contains('select__control--is-disabled')
++          && visible(control) && [...el.labels].some(visible));
++        return visibleWidget && labels(el).some(label => city.test(norm(label).replace(/ required$/, '')));
++      })
++      .map(el => ({label:labelOf(el),type:'combobox'}));
+   }
+@@ -799,4 +816,4 @@
+   };
+-  const unrelatedControl = el => {
+-    if (!applicantControl(el)) return true;
++  const unrelatedControl = (el, options) => {
++    if (!applicantControl(el, options)) return true;
+     const form = el.closest('form, [role="form"]') || el.form;
+@@ -1241,3 +1258,6 @@
+       }
+-      if (action==='inspect' || guard()) report.required=inventory(warn, localScope).filter(item => item.required && !item.answered).map(({label,type})=>({label,type}));
++      if (action==='inspect' || guard()) {
++        report.required=inventory(warn, localScope).filter(item => item.required && !item.answered).map(({label,type})=>({label,type}));
++        if (!localScope) report.required.unshift(...disabledCityGaps(root));
++      }
+     } catch (_) {
+--- a/sidepanel.js
++++ b/sidepanel.js
+@@ -606,2 +606,3 @@
+   $('#report-summary').textContent = summary;
++  $('#report-summary').hidden = action === 'resume' && report.status !== 'running';
+   const allResumeResults = frames.map(frame => frame.resume).filter(item => item && typeof item === 'object');
+@@ -616,4 +617,5 @@
+     } else {
+-      const attached = activeResumeResults.find(item => ['accepted', 'prepared', 'already-attached'].includes(item.status));
+-      const failedResume = activeResumeResults.find(item => item.status === 'failed');
++      const attachment = activeResumeResults.length === 1 ? activeResumeResults[0] : null;
++      const reviewUpload = (action === 'resume' || activeResumeResults.length > 0)
++        && (incomplete || !['accepted', 'already-attached'].includes(attachment?.status));
+       const doneParts = [];
+@@ -626,15 +628,14 @@
+       }
+-      if (attached) {
+-        doneParts.push(`Attached ${attached.filename || 'selected PDF'}`);
+-      } else if (failedResume) {
+-        doneParts.push('PDF attachment needs review');
+-      } else if (action === 'resume') {
+-        doneParts.push('Checked résumé upload');
++      if (reviewUpload) {
++        renderChecklistRow(checklist, '!', actionSummary(report, 'resume'), true);
++      } else {
++        if (attachment?.status === 'accepted') doneParts.push(`Attached ${attachment.filename || 'selected PDF'}`);
++        if (attachment?.status === 'already-attached') doneParts.push('Existing attachment preserved');
++        renderChecklistRow(
++          checklist,
++          interrupted ? '!' : '✓',
++          `Done for you: ${doneParts.join(' · ') || 'Checked form'}`,
++          interrupted,
++        );
+       }
+-      renderChecklistRow(
+-        checklist,
+-        interrupted ? '!' : '✓',
+-        `Done for you: ${doneParts.join(' · ') || 'Checked form'}`,
+-        interrupted,
+-      );
+       if (interrupted) {
+@@ -655,4 +656,6 @@
+           );
+-        } else {
++        } else if (!reviewUpload && !incomplete) {
+           renderChecklistRow(checklist, '→', 'Left for you on page: No required gaps detected — review the page and submit when ready.');
++        } else if (!reviewUpload) {
++          renderChecklistRow(checklist, '→', 'Review the page for any remaining fields.', true);
+         }
+@@ -670,3 +673,3 @@
+         const prefix = {
+-          accepted: 'Page confirmed the attachment', prepared: 'File added; page acceptance is unconfirmed',
++          accepted: 'Page confirmed the attachment', prepared: 'File selected. Upload unconfirmed',
+           failed: 'Attachment failed', 'already-attached': 'Existing attachment preserved',
+@@ -689,3 +692,3 @@
+   container.replaceChildren();
+-  if (incomplete) container.append(element('p', 'inline-note', 'Some fields may already be filled. Inspect the current page, then retry the same action to continue. Existing answers are preserved.'));
++  if (incomplete && action !== 'resume') container.append(element('p', 'inline-note', 'Some fields may already be filled. Inspect the current page, then retry the same action to continue. Existing answers are preserved.'));
+   reportGroup(container, 'Needs review', [...new Set(warnings.filter(item => typeof item === 'string' && item.trim()))], row => row, true);
+@@ -763,4 +766,12 @@
+   const frames = safeReportFrames(report);
+-  if (action === 'resume' && frames.some(frame => frame.resume?.status === 'failed')) {
+-    return 'Upload failed. Check the application page.';
++  if (action === 'resume') {
++    const results = frames.map(frame => frame.resume).filter(item => item?.status && item.status !== 'not-requested');
++    if (results.some(item => item.status === 'failed')) return 'Upload failed. Check the application page.';
++    if (results.some(item => item.status === 'prepared')) return 'File selected. Upload unconfirmed. Check that the page accepted it.';
++    if (results.length === 1 && results[0].status === 'no-target') return 'No unique résumé field. Attach the file manually.';
++    if (report.status === 'complete' && results.length === 1) {
++      if (results[0].status === 'accepted') return 'The page shows the résumé. Review it before submitting.';
++      if (results[0].status === 'already-attached') return 'The existing attachment was kept.';
++    }
++    return 'Check the attachment on the page.';
+   }
+@@ -768,12 +779,2 @@
+     return 'Check the form before retrying. See More → Job for details.';
+-  }
+-  if (action === 'resume') {
+-    const result = frames.find(frame => frame.resume?.status !== 'not-requested' && frame.resume);
+-    return {
+-      accepted:'The page shows the résumé. Review it before submitting.',
+-      prepared:'File selected. Check that the page accepted it.',
+-      'already-attached':'The existing attachment was kept.',
+-      'no-target':'No unique résumé field. Attach the file manually.',
+-      failed:'The upload failed. Check the application page.',
+-    }[result?.resume.status] || 'Check the attachment on the page.';
+   }
+--- a/manifest.json
++++ b/manifest.json
+@@ -3,3 +3,3 @@
+   "name": "JobPilot",
+-  "version": "0.15.3",
++  "version": "0.15.4",
+   "minimum_chrome_version": "116",

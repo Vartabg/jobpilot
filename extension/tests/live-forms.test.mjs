@@ -177,6 +177,62 @@ test('Greenhouse continues after a city lookup disables itself, without treating
     assert.equal(await page.locator('#first_name').inputValue(),'Alex');
     assert.ok(!result.filled.some(f=>f.key==='location'));
     assert.equal(result.filled.some(f=>f.key==='disclosure_preferences.other_demographics'),withPreferences);
+    for (const report of [result, await run('inspect'), await run('resume')]) {
+      assert.deepEqual(report.required.filter(row=>row.label.includes('Location')),
+        [{label:'Location (City)*',type:'combobox'}],report.action);
+    }
+    // Recheck current DOM state. Neither a search string nor a stale failure is an answer.
+    await page.locator('.select__control').first().evaluate(control=>{
+      const selection=document.createElement('span');
+      selection.className='select__single-value';
+      selection.textContent='Example, NY';
+      control.append(selection);
+    });
+    assert.ok(!(await run('inspect')).required.some(row=>row.label.includes('Location')));
+  });
+});
+
+test('Only a visible, required Greenhouse city in the application can be reported while disabled',async()=>{
+  const city=(label,attrs='')=>`<div class="select__control"><input role="combobox" disabled aria-label="${label}" ${attrs}></div>`;
+  const requiredCity=city('City','aria-required="true" value="search text"');
+  const body=form('<label>First Name<input></label>'+requiredCity+
+    city('Location (City)')+city('Country*')+city('Location (City)*','hidden')+
+    '<fieldset><legend>Emergency contact</legend>'+requiredCity+'</fieldset>')+
+    '<form aria-label="Newsletter">'+requiredCity+'</form>';
+  for (const provider of ['greenhouse','ashby']) {
+    await fixture(provider,body,async(page,run)=>{
+      const report=await run('details',{city:'Example'});
+      assert.deepEqual(report.required,provider==='greenhouse'?[{label:'City',type:'combobox'}]:[]);
+      assert.equal(await page.locator('[role=combobox]').first().inputValue(),'search text');
+      assert.ok(!report.filled.length && !report.failed.length);
+      assert.equal(await page.locator('[role=combobox]:enabled').count(),0);
+    });
+  }
+});
+
+test('A disabled city widget stays visible when Greenhouse hides just the search input',async()=>{
+  const control=`<label for="candidate-location">Location (City)*</label>
+    <div class="select__control select__control--is-disabled select__control--error">
+      <div class="select__input-container" style="visibility:hidden">
+        <input id="candidate-location" class="select__input" disabled role="combobox" aria-required="true">
+      </div>
+    </div>`;
+  await fixture('greenhouse',form('<label>First Name<input></label>'+control),async(page,run)=>{
+    assert.equal(await page.locator('#candidate-location').isVisible(),false);
+    for (const action of ['inspect','details','resume']) {
+      const {required}=await run(action,{city:'Example'});
+      assert.deepEqual(required,[{label:'Location (City)*',type:'combobox'}],action);
+    }
+    await page.locator('.select__control').evaluate(el=>el.hidden=true);
+    assert.deepEqual((await run('inspect')).required,[]);
+  });
+});
+
+test('Rechecking a re-enabled city does not duplicate a required gap',async()=>{
+  await fixture('greenhouse',form('<label>First Name<input></label><div class="select__control"><input role="combobox" disabled aria-label="Location (City)*"></div>'),async(page,run)=>{
+    assert.equal((await run('inspect')).required.length,1);
+    await page.locator('[role=combobox]').evaluate(el=>el.disabled=false);
+    assert.equal((await run('inspect')).required.length,1);
   });
 });
 

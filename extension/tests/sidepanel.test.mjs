@@ -529,6 +529,54 @@ test('picker shows the PDF, Escape cancels, and only confirmation sends a single
   },{width:280,seed:pdfSeed});
 });
 
+test('Only a confirmed résumé earns an attachment success message', async ()=>{
+  for (const [status, notice, summary] of [
+    ['prepared', /upload unconfirmed/i, /selected.*upload unconfirmed/i],
+    ['failed', /upload failed/i, /upload failed/i],
+    ['no-target', /no unique résumé field/i, /no unique résumé field/i],
+    ['already-attached', /existing attachment/i, /existing attachment/i],
+    ['accepted', /page shows the résumé/i, /Attached Example-Engineer\.pdf/],
+  ]) {
+    await workspace(async page=>{
+      await page.evaluate(status=>{
+        const execute=chrome.scripting.executeScript;
+        chrome.scripting.executeScript=async req=>{
+          const results=await execute(req);
+          if (req.args?.[0]?.action==='resume') Object.assign(results[0].result,{
+            status:['accepted','already-attached'].includes(status)?'complete':'partial',
+            resume:{status,filename:'Example-Engineer.pdf'},
+            required:status==='prepared'?[{label:'Location (City)*',type:'combobox'}]:[],
+          });
+          return results;
+        };
+      },status);
+      await page.locator('#attach-resume').click();
+      await page.locator('#confirm-attach').click();
+      await expect(page.locator('#notice')).toContainText(notice);
+      await expandMore(page);
+      const upload=page.locator('#report-upload');
+      await expect(upload).toBeVisible();
+      if (status==='prepared') await expect(page.locator('#report-details')).toContainText('Location (City)*');
+      assert.equal(await upload.evaluate(el=>el.classList.contains('good')),status==='accepted');
+      // The newer panel adds a checklist to the shared report.
+      const checklist=page.locator('#report-checklist');
+      if (await checklist.count()) {
+        await expect(checklist).toContainText(summary);
+        if (status==='prepared') await expect(checklist).toContainText(/Left for you.*Location \(City\)/);
+        if (status!=='accepted') await expect(checklist).not.toContainText(/\battached\b/i);
+        if (!['accepted','already-attached'].includes(status)) {
+          await expect(checklist).not.toContainText(/✓|submit when ready|no required gaps/i);
+          await expect(checklist).toContainText(/check|review|manually/i);
+        }
+        if (status==='prepared' && process.env.JOBPILOT_TEST_ARTIFACTS) {
+          await mkdir(process.env.JOBPILOT_TEST_ARTIFACTS,{recursive:true});
+          await page.locator('#report-card').screenshot({path:process.env.JOBPILOT_TEST_ARTIFACTS+'/unconfirmed.png'});
+        }
+      }
+    },{width:320,seed:pdfSeed});
+  }
+});
+
 test('a changed role or a different tab with the same role cancels a pending attachment', async ()=>{
   for (const [id,role] of [[17,456],[18,123]]) {
     await workspace(async page=>{

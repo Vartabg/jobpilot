@@ -455,7 +455,7 @@ function renderReport() {
     else {
       const lines = resumeResults.map(item => {
         const prefix = {
-          accepted: 'Page confirmed the attachment', prepared: 'File added; page acceptance is unconfirmed',
+          accepted: 'Page confirmed the attachment', prepared: 'File selected. Upload unconfirmed',
           failed: 'Attachment failed', 'already-attached': 'Existing attachment preserved',
           'no-target': 'No résumé upload field found',
         }[item.status] || 'Attachment needs review';
@@ -467,7 +467,7 @@ function renderReport() {
   }
   const container = $('#report-details');
   container.replaceChildren();
-  if (incomplete) container.append(element('p', 'inline-note', 'Some fields may already be filled. Inspect the current page, then retry the same action to continue. Existing answers are preserved.'));
+  if (incomplete && action !== 'resume') container.append(element('p', 'inline-note', 'Some fields may already be filled. Inspect the current page, then retry the same action to continue. Existing answers are preserved.'));
   reportGroup(container, 'Needs review', [...new Set(warnings.filter(item => typeof item === 'string' && item.trim()))], row => row, true);
   reportGroup(container, 'Filled', groups.filled, row => row.label || row.key || 'Unlabeled field');
   reportGroup(container, 'Still required', groups.required, row => `${row.label || 'Unlabeled field'}${row.type ? ` · ${row.type}` : ''}`, true);
@@ -544,21 +544,19 @@ function confirmAttachment() {
 
 function actionSummary(report, action) {
   const frames = safeReportFrames(report);
-  if (action === 'resume' && frames.some(frame => frame.resume?.status === 'failed')) {
-    return 'Upload failed. Check the application page.';
+  if (action === 'resume') {
+    const results = frames.map(frame => frame.resume).filter(item => item?.status && item.status !== 'not-requested');
+    if (results.some(item => item.status === 'failed')) return 'Upload failed. Check the application page.';
+    if (results.some(item => item.status === 'prepared')) return 'File selected. Upload unconfirmed. Check that the page accepted it.';
+    if (results.length === 1 && results[0].status === 'no-target') return 'No unique résumé field. Attach the file manually.';
+    if (report.status === 'complete' && results.length === 1) {
+      if (results[0].status === 'accepted') return 'The page shows the résumé. Review it before submitting.';
+      if (results[0].status === 'already-attached') return 'The existing attachment was kept.';
+    }
+    return 'Check the attachment on the page.';
   }
   if (['partial','interrupted'].includes(report.status)) {
     return 'Check the form before retrying. See More → Job for details.';
-  }
-  if (action === 'resume') {
-    const result = frames.find(frame => frame.resume?.status !== 'not-requested' && frame.resume);
-    return {
-      accepted:'The page shows the résumé. Review it before submitting.',
-      prepared:'File selected. Check that the page accepted it.',
-      'already-attached':'The existing attachment was kept.',
-      'no-target':'No unique résumé field. Attach the file manually.',
-      failed:'The upload failed. Check the application page.',
-    }[result?.resume.status] || 'Check the attachment on the page.';
   }
   const required = frames.reduce((count,frame)=>count+(frame.required?.length || 0),0);
   const filled = frames.reduce((count,frame)=>count+(frame.filled?.length || 0),0);
