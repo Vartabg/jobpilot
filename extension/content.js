@@ -36,6 +36,16 @@
     return !!question && ['::before','::after'].some(pseudo=>getComputedStyle(question,pseudo).content.includes('*'));
   };
   const reactControl = el => el.closest("[class*='select__control'], [class*='Select__control'], [class*='react-select__control']");
+  const greenhouseSelect = el => location.hostname.endsWith('.greenhouse.io')
+    && el.matches('input[role="combobox"]') && !!el.closest('.select__control');
+  // React Select makes its search input transparent after a selection.
+  // Keep that answer in the inventory, without exposing hidden empty fields.
+  function visibleSelection(el) {
+    if (!greenhouseSelect(el)) return null;
+    const values = reactControl(el).querySelectorAll('.select__single-value');
+    return values.length === 1 && visible(values[0]) && values[0].textContent.trim() ? values[0] : null;
+  }
+  const visibleField = el => visible(el) || !!visibleSelection(el);
   const selectedReact = el => reactControl(el)?.querySelector("[class*='single-value'], [class*='multi-value'], [class*='singleValue'], [class*='multiValue']")?.textContent?.trim() || '';
   const combo = el => el.getAttribute('role') === 'combobox' || !!reactControl(el);
   const placeholderOption = o => !o || o.disabled || !o.value || /^(select|choose|please select|please choose)(\b|$)/i.test(o.text.trim());
@@ -57,7 +67,16 @@
     node.querySelector(':scope > legend, :scope > h1, :scope > h2, :scope > h3, :scope > h4, :scope > [role=heading]')?.textContent,
     ...(node.getAttribute('aria-labelledby') || '').split(/\s+/).map(id => id && document.getElementById(id)?.textContent),
   ].join(' '));
+  // Ashby's optional parser is a separate action, even when it shares the form.
+  function ashbyParser(el) {
+    if (location.hostname !== 'jobs.ashbyhq.com') return false;
+    if (el.closest('.ashby-application-form-autofill-pane, .ashby-application-form-autofill-input-root')) return true;
+    if (el.type !== 'file') return false;
+    const title = wrapper(el)?.querySelector(':scope > h3, :scope > h4, :scope > [role=heading]');
+    return [...labels(el), labelText(title)].some(text => /^autofill from (resume|cv)$/.test(norm(text)));
+  }
   function applicantControl(el) {
+    if (el.matches(':disabled') || ashbyParser(el)) return false;
     const form = owner(el);
     // A form= attribute can associate a physical sibling with the chosen form.
     if (el.form && el.closest('form') !== el.form) return false;
@@ -74,7 +93,7 @@
     const roots = new Set();
     for (const el of document.querySelectorAll(controlsSelector)) {
       if (el.disabled || ['hidden','search','submit','button','reset','password'].includes(el.type)) continue;
-      if (!visible(el) && !(el.type === 'file' && visible(wrapper(el)))) continue;
+      if (!visibleField(el) && !(el.type === 'file' && visible(wrapper(el)))) continue;
       if (applicantControl(el)) roots.add(owner(el));
     }
     return {root: roots.size === 1 ? [...roots][0] : null, count: roots.size};
@@ -98,7 +117,7 @@
     const seenRadio = new Set();
     return controls.flatMap(el => { try {
       const choiceProxy=['radio','checkbox'].includes(el.type) && visible(el.closest('.ashby-application-form-input-radio-group-option, .ashby-application-form-input-checkbox-group-option'));
-      if (el.disabled || el.readOnly || ['hidden','submit','button','reset'].includes(el.type) || !(visible(el) || choiceProxy || (el.type === 'file' && visible(wrapper(el))))) return [];
+      if (el.disabled || el.readOnly || ['hidden','submit','button','reset'].includes(el.type) || !(visibleField(el) || choiceProxy || (el.type === 'file' && visible(wrapper(el))))) return [];
       if (el.matches('.ashby-application-form-input-yesno')) return [{el,label:labelOf(el),type:'choice',required:required(el),answered:!!el.querySelector("button[aria-pressed='true']")}];
       if (el.type === 'radio') {
         if (seenRadio.has(el)) return [];
@@ -154,6 +173,15 @@
     if (exact(/^(are you )?(legally )?(authorized|authorised|eligible) to work in (the )?(united states|us|u s|usa)( of america)?$/) || exact(/^(do you have( the)? )?(legal )?(right|authorization|authorisation) to work in (the )?(united states|us|u s|usa)$/)) return usProfile ? {key:'work_authorized',value:typeof profile.work_authorized === 'boolean' ? (profile.work_authorized ? 'Yes' : 'No') : ''} : {reason:'Authorization country does not match your saved profile'};
     const sponsorshipLabels = labels(el).map(label => norm(label.replace(/\([^)]*\)/g, '')));
     if (sponsorshipLabels.some(id => /^(do|will|would) you (now or in the future )?(require|need)( visa)? sponsorship( (now|in the future|for employment|to work|now or in the future))* (to legally work |to work )?in (the )?(united states|us|u s|usa)$/.test(id)) || exact(/^(do|will|would) you (now or in the future )?(require|need)( visa)? sponsorship( (now|in the future|for employment|to work|now or in the future))* in (the )?(united states|us|u s|usa)$/)) return usProfile ? {key:'requires_sponsorship',value:typeof profile.requires_sponsorship === 'boolean' ? (profile.requires_sponsorship ? 'Yes' : 'No') : ''} : {reason:'Sponsorship country does not match your saved profile'};
+    // Technical IDs can be misleading. A named website question must agree.
+    const website = /^(portfolio|portfolio url|website|personal website|personal site)$/;
+    const questions = labels(el).map(text => norm(text).replace(/ required$/, ''));
+    const optionalSite = questions.includes('personal website optional');
+    if (optionalSite || exact(website)) {
+      if (questions.some(text => !website.test(text) && text !== 'personal website optional'))
+        return {reason:'Website question needs review'};
+      return {key:'portfolio_url', value:profile.portfolio_url || ''};
+    }
     const full = [profile.first_name,profile.last_name].filter(Boolean).join(' ');
     const rules = [
       ['preferred_name',/^(what is your )?preferred name$/,profile.preferred_name],
@@ -163,7 +191,7 @@
       ['address_line2',/^(address line 2|address line2|address line two|what is the second line of your address( if relevant)?)$/,profile.address_line2],
       ['city',/^(city|current city|address level2)$/,profile.city],['state',/^(state|state region|state province|province|address level1)$/,profile.state],['postal_code',/^(zip|zip code|postal code|post code|postcode|zipcode)$/,profile.postal_code],
       ['country',/^(country|country of residence|residence country|country name)$/,profile.country],['location',/^(current location|location|location city|your location|what is your current location city state)$/,[profile.city,profile.state].filter(Boolean).join(', ')],
-      ['linkedin_url',/^(linkedin|linkedin profile|linkedin url|linkedin profile url)$/,profile.linkedin_url],['github_url',/^(github|github profile|github url)$/,profile.github_url],['portfolio_url',/^(portfolio|portfolio url|website|personal website|personal site)$/,profile.portfolio_url],['current_title',/^(current title|current job title|current role)$/,profile.current_title],
+      ['linkedin_url',/^(linkedin|linkedin profile|linkedin url|linkedin profile url)$/,profile.linkedin_url],['github_url',/^(github|github profile|github url)$/,profile.github_url],['current_title',/^(current title|current job title|current role)$/,profile.current_title],
     ];
     const found = rules.find(([,re]) => exact(re));
     return found ? {key:found[0],value:found[2] || ''} : {reason:'No verified mapping for this question'};
@@ -185,7 +213,7 @@
     return norm(text) === norm(rule.value);
   }
   function exactOption(options, rule, profile) {
-    const matches = options.filter(o => !o.disabled && o.getAttribute('aria-disabled') !== 'true' && optionMatches(o.textContent,rule,profile));
+    const matches = options.filter(o => !o.disabled && !o.matches(':disabled') && o.getAttribute('aria-disabled') !== 'true' && optionMatches(o.textContent,rule,profile));
     return matches.length === 1 ? matches[0] : null;
   }
   function setText(el, value) {
@@ -212,6 +240,33 @@
     const menus = [...scope.querySelectorAll("[role='listbox']")].filter(visible);
     return menus.length === 1 ? menus[0] : null;
   }
+  const phoneCountry = (el, rule) => rule.key === 'country' && greenhouseSelect(el)
+    && el.closest('fieldset.phone-input')?.querySelector('input[type="tel"]');
+  function countryMarker(node) {
+    const flags = node.querySelectorAll('.iti__flag');
+    return flags.length === 1 && [...flags[0].classList].find(name => /^iti__[a-z]{2}$/.test(name));
+  }
+  // Keep evidence from the uniquely matched, named option. A dial code by
+  // itself (e.g. +1 for both Canada and the US) cannot establish the country.
+  function phoneChoice(option, profile) {
+    const code = option.textContent.match(/\+\s*\d+\s*$/)?.[0].replace(/\s/g, '');
+    const flag = countryMarker(option);
+    const number = String(profile.phone || '').trim().replace(/[\s().-]/g, '');
+    if (!code || !flag || (number.startsWith('+') && !number.startsWith(code))) return null;
+    return {code, flag};
+  }
+  function retainedCombo(el, rule, profile) {
+    if (el.getAttribute('aria-expanded') === 'true') return false;
+    if (greenhouseSelect(el)) {
+      const value = visibleSelection(el);
+      if (!value || el.value.trim() || (rule.menu?.isConnected && visible(rule.menu))) return false;
+      if (rule.phoneChoice) return !!phoneCountry(el,rule)
+        && value.textContent.replace(/\s/g,'') === rule.phoneChoice.code
+        && countryMarker(value) === rule.phoneChoice.flag;
+      return optionMatches(value.textContent.trim(),rule,profile);
+    }
+    return optionMatches(selectedReact(el) || (!reactControl(el) ? el.value || el.textContent : ''),rule,profile);
+  }
   function safeOption(el, option) {
     if (!option?.isConnected || !visible(option) || !menuFor(el)?.contains(option)) return false;
     if (option.closest("a, input, label, [disabled], [aria-disabled=true]")) return false;
@@ -222,15 +277,22 @@
   async function fillCombo(el, rule, profile, current) {
     const value = rule.value;
     const ctrl = reactControl(el) || el, input = el.tagName === 'INPUT' ? el : ctrl.querySelector('input');
+    const dial = phoneCountry(el,rule);
     const before = input?.value || '';
     input?.focus();
-    ctrl.dispatchEvent(new MouseEvent('mousedown',{bubbles:true,button:0}));
-    ctrl.dispatchEvent(new MouseEvent('mouseup',{bubbles:true,button:0}));
+    if (dial) {
+      // Open the offered list without filtering by an alias or typing an answer.
+      if (el.getAttribute('aria-expanded') !== 'true')
+        input.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',code:'ArrowDown',bubbles:true,cancelable:true}));
+    } else {
+      ctrl.dispatchEvent(new MouseEvent('mousedown',{bubbles:true,button:0}));
+      ctrl.dispatchEvent(new MouseEvent('mouseup',{bubbles:true,button:0}));
+    }
     if (!current() || (input && (owner(input)!==owner(el) || input.value!==before))) return 'preserved';
-    if (input && !/^(Yes|No)$/.test(value)) setText(input,rule.key === 'location' ? profile.city : value);
+    if (input && !dial && !/^(Yes|No)$/.test(value)) setText(input,rule.key === 'location' ? profile.city : value);
     const query = input?.value || '';
     const applicantChanged = () => !!selectedReact(el) || (input && input.value !== query);
-    let option = null;
+    let option = null, selectedMenu = null;
     for (let attempt=0; attempt<35; attempt++) {
       await pause(100);
       if (!current()) return 'preserved';
@@ -238,20 +300,32 @@
       const menu = menuFor(el);
       const options = [...(menu?.querySelectorAll("[role='option'], [class*='select__option']") || [])].filter(visible);
       option = exactOption(options,rule,profile);
-      if (option) break;
+      if (option) { selectedMenu = menu; break; }
     }
     if (option && !safeOption(el, option)) option = null;
     if (option) {
+      const sameOption = () => safeOption(el,option) && menuFor(el) === selectedMenu
+        && exactOption([...selectedMenu.querySelectorAll("[role='option'], [class*='select__option']")].filter(visible),rule,profile) === option;
       if (!current() || applicantChanged()) return 'preserved';
+      if (!sameOption()) return false;
+      if (greenhouseSelect(el) && el.getAttribute('aria-expanded') === 'true') rule.menu = selectedMenu;
+      if (dial) {
+        rule.phoneChoice = phoneChoice(option,profile);
+        if (!rule.phoneChoice) return false;
+      }
       option.dispatchEvent(new MouseEvent('mousedown',{bubbles:true,button:0}));
-      if (!current() || !safeOption(el,option)) return 'preserved';
+      if (!current() || applicantChanged()) return 'preserved';
+      if (!sameOption()) return false;
       option.dispatchEvent(new MouseEvent('mouseup',{bubbles:true,button:0}));
-      if (!current() || !safeOption(el,option)) return 'preserved';
+      if (!current() || applicantChanged()) return 'preserved';
+      if (!sameOption()) return false;
+      if (dial && (countryMarker(option) !== rule.phoneChoice.flag
+        || phoneChoice(option,profile)?.code !== rule.phoneChoice.code)) return false;
       option.click();
       await pause(100);
     }
     if (!current()) return 'preserved';
-    const ok = !!option && el.getAttribute('aria-expanded')!=='true' && (optionMatches(selectedReact(el),rule,profile) || (!reactControl(el) && optionMatches(el.value || el.textContent,rule,profile)));
+    const ok = !!option && retainedCombo(el,rule,profile);
     if (!ok && applicantChanged()) return 'preserved';
     (input || ctrl).dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',code:'Escape',bubbles:true}));
     input?.blur();
@@ -295,7 +369,7 @@
     if (!el?.isConnected) return false;
     if ((el.validity && !el.validity.valid) || el.getAttribute('aria-invalid') === 'true') return false;
     if (el.tagName === 'SELECT') return !placeholderOption(el.selectedOptions[0]) && optionMatches(el.selectedOptions[0].textContent,rule,profile);
-    if (combo(el)) return el.getAttribute('aria-expanded')!=='true' && optionMatches(selectedReact(el) || (!reactControl(el) ? el.value || el.textContent : ''),rule,profile);
+    if (combo(el)) return retainedCombo(el,rule,profile);
     return el.value === String(rule.value);
   }
   // Re-injecting the script must not let a second click race an existing run.
@@ -374,11 +448,13 @@
             if (!rule.value) { record(token,'skipped',{label,reason:'No saved profile value'}); continue; }
             if (el.tagName==='SELECT') {
               const option=exactOption([...el.options].filter(o => !placeholderOption(o)),rule,profile);
-              if (option) { el.value=option.value; el.dispatchEvent(new Event('input',{bubbles:true})); el.dispatchEvent(new Event('change',{bubbles:true})); await pause(100); }
+              if (option && [...el.options].filter(other=>other.value === option.value).length === 1) { el.value=option.value; el.dispatchEvent(new Event('input',{bubbles:true})); el.dispatchEvent(new Event('change',{bubbles:true})); await pause(100); }
             } else if (type==='combobox') {
               const current = () => sameScope() && el.isConnected && owner(el)===root
                 && applicantControl(el) && !edited(live[0]) && fieldToken(live[0],profile)===token;
-              if (await fillCombo(el,rule,profile,current)==='preserved') { record(token,'skipped',{label,reason:'Your dropdown answer or search changed during autofill and was preserved.'}); continue; }
+              const result=await fillCombo(el,rule,profile,current);
+              if (!result) { record(token,'failed',{label,reason:'The form did not retain a valid, unambiguous match. Review this field.'}); continue; }
+              if (result==='preserved') { record(token,'skipped',{label,reason:'Your dropdown answer or search changed during autofill and was preserved.'}); continue; }
             }
             else { setText(el,rule.value); await pause(100); }
             const after=inventory(root,warn).filter(item => fieldToken(item,profile)===token);

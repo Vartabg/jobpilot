@@ -1,0 +1,165 @@
+--- a/content.js
++++ b/content.js
+@@ -118,2 +118,12 @@
+   const reactControl = el => el.closest("[class*='select__control'], [class*='Select__control'], [class*='react-select__control']");
++  const greenhouseSelect = el => location.hostname.endsWith('.greenhouse.io')
++    && el.matches('input[role="combobox"]') && !!el.closest('.select__control');
++  // React Select makes its search input transparent after a selection.
++  // Keep that answer in the inventory, without exposing hidden empty fields.
++  function visibleSelection(el) {
++    if (!greenhouseSelect(el)) return null;
++    const values = reactControl(el).querySelectorAll('.select__single-value');
++    return values.length === 1 && visible(values[0]) && values[0].textContent.trim() ? values[0] : null;
++  }
++  const visibleField = el => visible(el) || !!visibleSelection(el);
+   const selectedReact = el => reactControl(el)?.querySelector("[class*='single-value'], [class*='multi-value'], [class*='singleValue'], [class*='multiValue']")?.textContent?.trim() || '';
+@@ -401,3 +411,3 @@
+         || workdayRadioProxy(el,metadata) || workdayCheckboxProxy(el);
+-      if (el.disabled || el.matches(':disabled') || el.readOnly || ['hidden','submit','reset'].includes(el.type) || el.type === 'button' && !workdaySelect(el) || !(visible(el) || choiceProxy || (el.type === 'file' && visible(wrapper(el))))) return [];
++      if (el.disabled || el.matches(':disabled') || el.readOnly || ['hidden','submit','reset'].includes(el.type) || el.type === 'button' && !workdaySelect(el) || !(visibleField(el) || choiceProxy || (el.type === 'file' && visible(wrapper(el))))) return [];
+       if (segmentedSecurityInput(el)) {
+@@ -484,2 +494,11 @@
+     if (sponsorshipLabels.some(id => /^(do|will|would) you (now or in the future )?(require|need)( visa)? sponsorship( (now|in the future|for employment|to work|now or in the future))* (to legally work |to work )?in (the )?(united states|us|u s|usa)$/.test(id)) || exact(/^(do|will|would) you (now or in the future )?(require|need)( visa)? sponsorship( (now|in the future|for employment|to work|now or in the future))* in (the )?(united states|us|u s|usa)$/)) return usProfile ? {key:'requires_sponsorship',value:typeof profile.requires_sponsorship === 'boolean' ? (profile.requires_sponsorship ? 'Yes' : 'No') : ''} : {reason:'Sponsorship country does not match your saved profile'};
++    // Technical IDs can be misleading. A named website question must agree.
++    const website = /^(portfolio|portfolio url|website|personal website|personal site)$/;
++    const questions = labels(el).map(text => norm(text).replace(/ required$/, ''));
++    const optionalSite = questions.includes('personal website optional');
++    if (optionalSite || exact(website)) {
++      if (questions.some(text => !website.test(text) && text !== 'personal website optional'))
++        return {reason:'Website question needs review'};
++      return {key:'portfolio_url', value:profile.portfolio_url || ''};
++    }
+     const full = [profile.first_name,profile.last_name].filter(Boolean).join(' ');
+@@ -497,3 +516,3 @@
+       ['country',/^(country|country of residence|residence country|country name)$/,profile.country],['location',/^(current location|location|location city|your location|what is your current location city state)$/,[profile.city,profile.state].filter(Boolean).join(', ')],
+-      ['linkedin_url',/^(linkedin|linkedin profile|linkedin url|linkedin profile url|please provide your linkedin profile)$/,profile.linkedin_url],['github_url',/^(github|github profile|github url)$/,profile.github_url],['portfolio_url',/^(portfolio|portfolio url|website|personal website|personal site)$/,profile.portfolio_url],['current_title',/^(current title|current job title|current role)$/,profile.current_title],
++      ['linkedin_url',/^(linkedin|linkedin profile|linkedin url|linkedin profile url|please provide your linkedin profile)$/,profile.linkedin_url],['github_url',/^(github|github profile|github url)$/,profile.github_url],['current_title',/^(current title|current job title|current role)$/,profile.current_title],
+     ];
+@@ -565,2 +584,29 @@
+     return menus.length === 1 ? menus[0] : null;
++  }
++  const phoneCountry = (el, rule) => rule.key === 'country' && greenhouseSelect(el)
++    && el.closest('fieldset.phone-input')?.querySelector('input[type="tel"]');
++  function countryMarker(node) {
++    const flags = node.querySelectorAll('.iti__flag');
++    return flags.length === 1 && [...flags[0].classList].find(name => /^iti__[a-z]{2}$/.test(name));
++  }
++  // Keep evidence from the uniquely matched, named option. A dial code by
++  // itself (e.g. +1 for both Canada and the US) cannot establish the country.
++  function phoneChoice(option, profile) {
++    const code = option.textContent.match(/\+\s*\d+\s*$/)?.[0].replace(/\s/g, '');
++    const flag = countryMarker(option);
++    const number = String(profile.phone || '').trim().replace(/[\s().-]/g, '');
++    if (!code || !flag || (number.startsWith('+') && !number.startsWith(code))) return null;
++    return {code, flag};
++  }
++  function retainedCombo(el, rule, profile) {
++    if (el.getAttribute('aria-expanded') === 'true') return false;
++    if (greenhouseSelect(el)) {
++      const value = visibleSelection(el);
++      if (!value || el.value.trim() || (rule.menu?.isConnected && visible(rule.menu))) return false;
++      if (rule.phoneChoice) return !!phoneCountry(el,rule)
++        && value.textContent.replace(/\s/g,'') === rule.phoneChoice.code
++        && countryMarker(value) === rule.phoneChoice.flag;
++      return optionMatches(value.textContent.trim(),rule,profile);
++    }
++    return optionMatches(selectedCombo(el) || (!reactControl(el) ? el.value || el.textContent : ''),rule,profile);
+   }
+@@ -597,2 +643,3 @@
+     if (!safeChoice(ctrl)) return 'unsupported';
++    const dial = phoneCountry(el,rule);
+     const before = input?.value || '';
+@@ -601,5 +648,12 @@
+     if (!guard()) return 'interrupted';
+-    ctrl.dispatchEvent(new MouseEvent('mousedown',{bubbles:true,button:0}));
+-    if (!guard()) return 'interrupted';
+-    ctrl.dispatchEvent(new MouseEvent('mouseup',{bubbles:true,button:0}));
++    if (dial || greenhouseSelect(el) && rule.disclosure && el.closest('.select-shell')) {
++      // Open the offered list without filtering by an alias or typing an answer.
++      if (el.getAttribute('aria-expanded') !== 'true')
++        input.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',code:'ArrowDown',bubbles:true,cancelable:true}));
++    } else {
++      ctrl.dispatchEvent(new MouseEvent('mousedown',{bubbles:true,button:0}));
++      if (!guard()) return 'interrupted';
++      ctrl.dispatchEvent(new MouseEvent('mouseup',{bubbles:true,button:0}));
++      if (!guard()) return 'interrupted';
++    }
+     if (!guard()) return 'interrupted';
+@@ -607,3 +661,3 @@
+     if (input && (input.value !== before || owner(input)!==owner(el))) return 'preserved';
+-    if (input && !rule.disclosure && !/^(Yes|No)$/.test(value)) setText(input,rule.key === 'location' ? profile.city : value,guard);
++    if (input && !dial && !rule.disclosure && !/^(Yes|No)$/.test(value)) setText(input,rule.key === 'location' ? profile.city : value,guard);
+     const query = input?.value || '';
+@@ -634,4 +688,10 @@
+       if (!sameOption()) return 'unconfirmed';
++      if (greenhouseSelect(el) && el.getAttribute('aria-expanded') === 'true') rule.menu = selectedMenu;
++      if (dial) {
++        rule.phoneChoice = phoneChoice(option,profile);
++        if (!rule.phoneChoice) return false;
++      }
+       option.dispatchEvent(new MouseEvent('mousedown',{bubbles:true,button:0}));
+       if (!guard()) return 'interrupted';
++      if (applicantChanged()) return 'preserved';
+       if (!sameOption()) return 'unconfirmed';
+@@ -639,4 +699,7 @@
+       if (!guard()) return 'interrupted';
++      if (applicantChanged()) return 'preserved';
+       if (!sameOption()) return 'unconfirmed';
+       const chosenMenu=option.closest('[role="listbox"]');
++      if (dial && (countryMarker(option) !== rule.phoneChoice.flag
++        || phoneChoice(option,profile)?.code !== rule.phoneChoice.code)) return false;
+       option.click();
+@@ -662,3 +725,3 @@
+     }
+-    const ok = !!option && el.getAttribute('aria-expanded')!=='true' && (optionMatches(selectedCombo(el),rule,profile) || (!reactControl(el) && optionMatches(el.value || el.textContent,rule,profile)));
++    const ok = !!option && retainedCombo(el,rule,profile);
+     if (!ok && applicantChanged()) return 'preserved';
+@@ -681,3 +744,12 @@
+   ].join(' '));
++  // Ashby's optional parser is a separate action, even when it shares the form.
++  function ashbyParser(el) {
++    if (location.hostname !== 'jobs.ashbyhq.com') return false;
++    if (el.closest('.ashby-application-form-autofill-pane, .ashby-application-form-autofill-input-root')) return true;
++    if (el.type !== 'file') return false;
++    const title = wrapper(el)?.querySelector(':scope > h3, :scope > h4, :scope > [role=heading]');
++    return [...labels(el), labelText(title)].some(text => /^autofill from (resume|cv)$/.test(norm(text)));
++  }
+   function applicantControl(el) {
++    if (el.matches(':disabled') || ashbyParser(el)) return false;
+     const form = owner(el);
+@@ -702,3 +774,3 @@
+       if (el.disabled || el.readOnly || ['hidden','search','submit','button','reset','password'].includes(el.type)) continue;
+-      if (!visible(el) && !(el.type === 'file' && visible(wrapper(el))) &&
++      if (!visibleField(el) && !(el.type === 'file' && visible(wrapper(el))) &&
+           !(['radio','checkbox'].includes(el.type) && visible(el.closest('.ashby-application-form-input-radio-group-option, .ashby-application-form-input-checkbox-group-option')))) continue;
+@@ -743,6 +815,6 @@
+       [...scope.querySelectorAll('input, textarea, select, [role="combobox"]')].some(el => !unrelatedControl(el) && !el.disabled && !el.readOnly
+-        && !['hidden', 'submit', 'button', 'reset'].includes(el.type) && (visible(el) || el.type === 'file' && visible(wrapper(el)))));
++        && !['hidden', 'submit', 'button', 'reset'].includes(el.type) && (visibleField(el) || el.type === 'file' && visible(wrapper(el)))));
+     const primary = candidates.filter(scope =>
+       /application|ashby/i.test(`${scope.id} ${scope.className}`) || [...scope.querySelectorAll("input[type='file']")].some(el =>
+-        identifiers(el).some(id => /\b(resume|cv|curriculum vitae)\b/.test(id)) && !identifiers(el).some(id => /cover letter/.test(id))));
++        !unrelatedControl(el) && identifiers(el).some(id => /\b(resume|cv|curriculum vitae)\b/.test(id)) && !identifiers(el).some(id => /cover letter/.test(id))));
+     const matches = primary.length ? primary : candidates.filter(scope =>
+@@ -856,3 +928,3 @@
+     if (el.tagName === 'SELECT') return !placeholderOption(el.selectedOptions[0]) && optionMatches(el.selectedOptions[0].textContent,rule,profile);
+-    if (combo(el)) return el.getAttribute('aria-expanded')!=='true' && optionMatches(selectedCombo(el) || (!reactControl(el) ? el.value || el.textContent : ''),rule,profile);
++    if (combo(el)) return retainedCombo(el,rule,profile);
+     if (rule.key === 'phone') {
+@@ -1092,3 +1164,3 @@
+               if (rule.disclosure && (!option || [...el.options].filter(other=>other.value === option.value).length !== 1)) { record(token,'skipped',{label,reason:DISCLOSURE_MATCH}); continue; }
+-              if (option) {
++              if (option && [...el.options].filter(other=>other.value === option.value).length === 1) {
+                 if (!mutationGuard()) break;
+@@ -1121,3 +1193,3 @@
+               if (result==='preserved') { record(token,'skipped',{label,reason:'Your dropdown answer or search changed during autofill and was preserved.'}); continue; }
+-              if (result==='unconfirmed') { record(token,'failed',{label,reason:'The form did not retain a valid, unambiguous match. Review this field.'}); continue; }
++              if (result==='unconfirmed' || result==='unsupported' || (!result && !rule.disclosure)) { record(token,'failed',{label,reason:'The form did not retain a valid, unambiguous match. Review this field.'}); continue; }
+               if (!result && rule.disclosure) { record(token,'skipped',{label,reason:DISCLOSURE_MATCH}); continue; }
+--- a/manifest.json
++++ b/manifest.json
+@@ -3,3 +3,3 @@
+   "name": "JobPilot",
+-  "version": "0.15.1",
++  "version": "0.15.2",
+   "minimum_chrome_version": "116",
