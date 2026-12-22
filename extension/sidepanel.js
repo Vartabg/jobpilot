@@ -97,11 +97,14 @@ async function persistUi() {
   });
 }
 
+function saveUiNow() {
+  clearTimeout(draftTimer);
+  persistUi().catch(error => showNotice(`Could not save this workspace: ${friendlyError(error)}`, 'error'));
+}
+
 function queuePersistUi() {
   clearTimeout(draftTimer);
-  draftTimer = setTimeout(() => {
-    persistUi().catch(error => showNotice(`Could not save this workspace: ${friendlyError(error)}`, 'error'));
-  }, 250);
+  draftTimer = setTimeout(saveUiNow, 250);
 }
 
 function switchTab(tab, moveFocus = false) {
@@ -868,7 +871,9 @@ function bindEvents() {
   $('#save-submitted').addEventListener('click', () => recordApplication('submitted'));
   $('#apply-resume').addEventListener('change', () => {
     state.selectedResumeId = $('#apply-resume').value;
-    updateActionButtons(); queuePersistUi();
+    // Closing the panel cancels timers. Start this write in the change event.
+    saveUiNow();
+    updateActionButtons();
   });
   $('#profile-form').addEventListener('input', profileDirty);
   $('#profile-form').addEventListener('submit', event => {
@@ -930,6 +935,9 @@ async function init() {
     state.applications = Array.isArray(applications) ? applications : [];
     state.runs = Array.isArray(runs) ? runs : [];
     const ui = stored?.[UI_KEY];
+    // An explicitly cleared selection takes precedence over the profile default.
+    state.selectedResumeId = typeof ui?.selectedResumeId === 'string'
+      ? ui.selectedResumeId : state.profile.selected_resume_id || '';
     $('#more').open = false;
     if (ui && typeof ui === 'object') {
       if (ui.job && typeof ui.job === 'object') state.job = { ...state.job, ...ui.job };
@@ -940,7 +948,6 @@ async function init() {
           warnings: [...(Array.isArray(state.report.warnings) ? state.report.warnings : []),
             'The panel closed before this action finished. Its final result is unknown. Inspect the current page before retrying.']};
       }
-      state.selectedResumeId = typeof ui.selectedResumeId === 'string' ? ui.selectedResumeId : '';
       if (['apply', 'profile', 'applications', 'history'].includes(ui.tab)) state.tab = ui.tab;
     }
     // Migrate the last pre-history report and recover checkpoints on reopening.
@@ -951,7 +958,6 @@ async function init() {
       await checkpointRun(state.report.uiAction || 'inspect', state.job);
       await persistUi();
     }
-    if (!state.selectedResumeId) state.selectedResumeId = state.profile.selected_resume_id || '';
     renderProfile(); renderResumes(); renderJob(); renderApplications(); renderHistory(); renderReport(); switchTab(state.tab);
   } catch (error) {
     showNotice(`Could not load your local workspace: ${friendlyError(error)}`, 'error');

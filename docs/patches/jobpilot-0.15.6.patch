@@ -1,0 +1,44 @@
+--- a/sidepanel.js
++++ b/sidepanel.js
+@@ -101,7 +101,10 @@
+
++function saveUiNow() {
++  clearTimeout(draftTimer);
++  persistUi().catch(error => showNotice(`Could not save this workspace: ${friendlyError(error)}`, 'error'));
++}
++
+ function queuePersistUi() {
+   clearTimeout(draftTimer);
+-  draftTimer = setTimeout(() => {
+-    persistUi().catch(error => showNotice(`Could not save this workspace: ${friendlyError(error)}`, 'error'));
+-  }, 250);
++  draftTimer = setTimeout(saveUiNow, 250);
+ }
+@@ -1278,3 +1281,5 @@
+     state.selectedResumeId = $('#apply-resume').value;
+-    updateActionButtons(); queuePersistUi();
++    // Closing the panel cancels timers. Start this write in the change event.
++    saveUiNow();
++    updateActionButtons();
+   });
+@@ -1342,2 +1347,5 @@
+     const ui = stored?.[UI_KEY];
++    // An explicitly cleared selection takes precedence over the profile default.
++    state.selectedResumeId = typeof ui?.selectedResumeId === 'string'
++      ? ui.selectedResumeId : state.profile.selected_resume_id || '';
+     if (ui && typeof ui === 'object') {
+@@ -1350,3 +1358,2 @@
+       }
+-      state.selectedResumeId = typeof ui.selectedResumeId === 'string' ? ui.selectedResumeId : '';
+       if (['apply', 'profile', 'applications', 'history'].includes(ui.tab)) state.tab = ui.tab;
+@@ -1359,3 +1366,2 @@
+     if (state.report && !state.report.diagnosticId) state.report.legacy = true;
+-    if (!state.selectedResumeId) state.selectedResumeId = state.profile.selected_resume_id || '';
+     $('#more').open = false;
+--- a/manifest.json
++++ b/manifest.json
+@@ -3,3 +3,3 @@
+   "name": "JobPilot",
+-  "version": "0.15.5",
++  "version": "0.15.6",
+   "minimum_chrome_version": "116",

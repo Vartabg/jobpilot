@@ -109,6 +109,69 @@ async function expandMore(page) {
   await expect(page.locator('[role=tablist]')).toBeVisible();
 }
 
+const twoResumes = {
+  profile: {first_name: 'Example'},
+  resumes: ['Default', 'General'].map(label => ({
+    path: 'initial-resume.pdf', name: `${label}.pdf`, label,
+  })),
+};
+
+test('résumé changes save immediately with pending notes and survive reopening', async () => {
+  await workspace(async page => {
+    const select = page.locator('#apply-resume');
+    await expect(select.locator('option')).toHaveCount(3);
+    const [initial, general] = await select.evaluate(el => Array.from(el.options).slice(1).map(o => o.value));
+    await expect(select).toHaveValue(initial);
+    const saved = await select.evaluate(el => {
+      const notes = document.querySelector('#job-notes');
+      notes.value = 'Keep this draft';
+      notes.dispatchEvent(new Event('input', {bubbles: true}));
+      // Inspect storage in the same event loop turn, before the panel can close.
+      return [2, 1, 2].map(index => {
+        el.selectedIndex = index;
+        el.dispatchEvent(new Event('change', {bubbles: true}));
+        return globalThis.__storageData.jobpilot_ui_v1?.selectedResumeId;
+      });
+    });
+    assert.deepEqual(saved, [general, initial, general]);
+    await page.reload();
+    await expect(select).toHaveValue(general);
+    await expect(page.locator('#job-notes')).toHaveValue('Keep this draft');
+    assert.equal(await page.evaluate(() => __storageData.jobpilot_profile_v1.selected_resume_id), initial);
+    await page.locator('#attach-resume').click();
+    await expect(page.locator('#chosen-filename')).toHaveText('General.pdf');
+    await page.locator('#cancel-attach').click();
+    assert.equal(await page.evaluate(() => __extensionCalls.filter(c => c.args?.[0]?.resume).length), 0);
+  }, {seed: twoResumes});
+});
+
+test('clearing the résumé does not restore the profile default on reopen', async () => {
+  await workspace(async page => {
+    const select = page.locator('#apply-resume');
+    await expect(select.locator('option')).toHaveCount(3);
+    await expandMore(page);
+    await select.selectOption('');
+    await page.reload();
+    await expect(select.locator('option')).toHaveCount(3);
+    await expect(select).toHaveValue('');
+    await page.locator('#attach-resume').click();
+    await expect(page.locator('#confirm-attach')).toBeDisabled();
+  }, {seed: twoResumes});
+});
+
+test('résumé storage failure gives a visible warning', async () => {
+  await workspace(async page => {
+    const select = page.locator('#apply-resume');
+    await expect(select.locator('option')).toHaveCount(3);
+    await expandMore(page);
+    await page.evaluate(() => {
+      chrome.storage.local.set = async () => { throw new Error('Storage unavailable'); };
+    });
+    await select.selectOption({label: 'General'});
+    await expect(page.locator('#notice')).toContainText('Could not save this workspace');
+  }, {seed: twoResumes});
+});
+
 test("profile edits persist and an unanswered work-authorization question remains unknown", async () => {
   await workspace(async page => {
     await expect(page.locator('#extension-version')).toHaveText(` ${manifest.version}`);
