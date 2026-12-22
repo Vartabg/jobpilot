@@ -237,7 +237,7 @@ test('Rechecking a re-enabled city does not duplicate a required gap',async()=>{
 });
 
 test('Ashby upload error outside the form takes precedence over the optimistic filename',async()=>{
-  const body=application(file('upload'))+`<script>
+  const body=application(file('upload','Resume*'))+`<script>
     document.addEventListener('change',event=>{
       const name=event.target.files[0].name;
       setTimeout(()=>{
@@ -251,8 +251,18 @@ test('Ashby upload error outside the form takes precedence over the optimistic f
   </script>`;
   await fixture('ashby',body,async(page,run)=>{
     assert.equal((await run('resume')).resume.status,'failed');
+    await page.locator('._toast_mock').evaluate(el=>el.remove());
+    await page.addScriptTag({content:script});
+    const inspected=await run('inspect');
+    assert.deepEqual(inspected.required,[{label:'Resume*',type:'file'}]);
     assert.equal((await run('resume')).resume.status,'failed');
     assert.deepEqual(await files(page),[1]);
+    await page.locator('#upload').evaluate(el=> {
+      const f=new DataTransfer();
+      f.items.add(new File(['different bytes'],'sample.pdf',{type:'application/pdf'}));
+      el.files=f.files;
+    });
+    assert.deepEqual((await run('inspect')).required,[]);
   });
 });
 
@@ -260,4 +270,18 @@ test('Hidden errors and errors for another file cannot reject a displayed Ashby 
   await fixture('ashby', application(file('upload'))+
     '<div role="alert" hidden>sample.pdf failed to upload</div><div class="_toast_mock"><p>other-sample.pdf failed to upload</p></div>',
     async(page,run)=>assert.equal((await run('resume')).resume.status,'accepted'));
+});
+
+test('Reinspection keeps a pending upload required and recognizes a later rendered file without replacing it',async()=>{
+  const body=form('<div class="field"><label for="resume">Resume*</label><input id="resume" type="file" required><span id="result"></span></div>');
+  await fixture('greenhouse',body,async(page,run)=>{
+    assert.equal((await run('resume')).resume.status,'prepared');
+    for (const html of ['', '<progress></progress>sample.pdf','Uploading sample.pdf']) {
+      await page.locator('#result').evaluate((el,text)=>el.innerHTML=text,html);
+      assert.deepEqual((await run('inspect')).required,[{label:'Resume*',type:'file'}]);
+    }
+    await page.locator('#result').evaluate(el=>el.textContent='sample.pdf');
+    assert.deepEqual((await run('inspect')).required,[]);
+    assert.deepEqual(await files(page),[1]);
+  });
 });

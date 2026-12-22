@@ -551,7 +551,7 @@ function actionSummary(report, action) {
     if (results.length === 1 && results[0].status === 'no-target') return 'No unique résumé field. Attach the file manually.';
     if (report.status === 'complete' && results.length === 1) {
       if (results[0].status === 'accepted') return 'The page shows the résumé. Review it before submitting.';
-      if (results[0].status === 'already-attached') return 'The existing attachment was kept.';
+      if (results[0].status === 'already-attached') return 'The existing attachment was kept. Verify it on the page.';
     }
     return 'Check the attachment on the page.';
   }

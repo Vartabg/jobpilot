@@ -362,11 +362,29 @@
       return message.startsWith(filename) && /^\s+failed to upload\b/i.test(message.slice(filename.length));
     }));
   }
+  // Ashby removes its error toast while the failed File can remain selected.
+  // Remember only that particular File, never its name or a replacement.
+  const failedFiles = globalThis.__jobpilotFailedFiles ||= new WeakSet();
+  function rejectedFile(file) {
+    if (!file) return false;
+    if (ashbyUploadError(file.name)) failedFiles.add(file);
+    return failedFiles.has(file);
+  }
+  // On these hosted widgets the browser can retain a File even when the
+  // upload failed. Only use this for reporting, never to replace the file.
+  function fileNeedsReview(el) {
+    if (el.type !== 'file' || !el.files?.length) return false;
+    if (location.hostname !== 'jobs.ashbyhq.com' && !location.hostname.endsWith('.greenhouse.io')) return false;
+    const filename = el.files[0].name;
+    const field = wrapper(el);
+    const text = field?.innerText || '';
+    return rejectedFile(el.files[0]) || !text.includes(filename) || /uploading|processing|please wait/i.test(text)
+      || [...(field?.querySelectorAll('[role="progressbar"], progress') || [])].some(visible);
+  }
   async function attachResume(resume, root) {
     const target = resumeTarget(root);
     if (!target) return {status:'no-target',message:'No unique résumé upload field found. Attach the file manually.'};
-    const already = target.el.files?.[0]?.name;
-    if (already && ashbyUploadError(already)) return {status:'failed',message:'The page reported an upload error. Check the existing file before retrying.'};
+    if (rejectedFile(target.el.files?.[0])) return {status:'failed',message:'The page reported an upload error. Check the existing file before retrying.'};
     if (target.el.files?.length || target.el.value || attachedText(target.wrapper)) return {status:'already-attached',message:'An existing attachment was preserved.'};
     if (!resume?.dataUrl || !resume?.metadata?.name) return {status:'failed',message:'Choose a résumé with a local file first.'};
     const filename = resume.metadata.name;
@@ -376,12 +394,13 @@
       const transfer = new DataTransfer();
       transfer.items.add(new File([bytes],filename,{type:'application/pdf'}));
       target.el.files = transfer.files;
+      const selectedFile = target.el.files?.[0];
       target.el.dispatchEvent(new Event('input',{bubbles:true}));
       target.el.dispatchEvent(new Event('change',{bubbles:true}));
       for (let attempt=0; attempt<16; attempt++) {
         await pause(150);
         const scope = target.wrapper?.isConnected ? target.wrapper : resumeTarget(root)?.wrapper, text = scope?.innerText || '';
-        if (ashbyUploadError(filename)) return {status:'failed',filename,message:'The page reported that this résumé failed to upload. Retry the attachment manually.'};
+        if (rejectedFile(selectedFile) || (!selectedFile && ashbyUploadError(filename))) return {status:'failed',filename,message:'The page reported that this résumé failed to upload. Retry the attachment manually.'};
         const alerts = [...(scope?.querySelectorAll("[role='alert'], .error, [class*='Error'], [class*='error']") || [])].filter(visible).map(el => el.textContent).join(' ');
         if (/failed|invalid|too large|unsupported|not (allowed|accepted)|error|unable/i.test(alerts)) return {status:'failed',filename,message:'The form reported an upload error. Review the page.'};
         if (location.hostname === 'jobs.ashbyhq.com' && attempt < 15) continue;
@@ -502,7 +521,7 @@
           }
         }
       } else if (action==='resume') report.resume=await attachResume(resume,root);
-      report.required=inventory(root,warn).filter(item => item.required && !item.answered).map(({label,type})=>({label,type}));
+      report.required=inventory(root,warn).filter(item => item.required && (!item.answered || fileNeedsReview(item.el))).map(({label,type})=>({label,type}));
       report.required.unshift(...disabledCityGaps(root));
     } catch (_) {
       report.status='interrupted'; warn('Autofill was interrupted. Review the preserved progress and inspect the form before retrying.');

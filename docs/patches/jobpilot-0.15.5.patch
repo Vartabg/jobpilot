@@ -1,0 +1,63 @@
+--- a/content.js
++++ b/content.js
+@@ -896,2 +896,21 @@
+   }
++  // Ashby removes its error toast while the failed File can remain selected.
++  // Remember only that particular File, never its name or a replacement.
++  const failedFiles = globalThis.__jobpilotFailedFiles ||= new WeakSet();
++  function rejectedFile(file) {
++    if (!file) return false;
++    if (ashbyUploadError(file.name)) failedFiles.add(file);
++    return failedFiles.has(file);
++  }
++  // On these hosted widgets the browser can retain a File even when the
++  // upload failed. Only use this for reporting, never to replace the file.
++  function fileNeedsReview(el) {
++    if (el.type !== 'file' || !el.files?.length) return false;
++    if (location.hostname !== 'jobs.ashbyhq.com' && !location.hostname.endsWith('.greenhouse.io')) return false;
++    const filename = el.files[0].name;
++    const field = wrapper(el);
++    const text = field?.innerText || '';
++    return rejectedFile(el.files[0]) || !text.includes(filename) || /uploading|processing|please wait/i.test(text)
++      || [...(field?.querySelectorAll('[role="progressbar"], progress') || [])].some(visible);
++  }
+   async function attachResume(resume, guard, localScope = null) {
+@@ -903,4 +922,3 @@
+     if (!target) return {status:'no-target',message:'No unique résumé upload field found. Attach the file manually.'};
+-    const already = target.el.files?.[0]?.name;
+-    if (already && ashbyUploadError(already)) return {status:'failed',message:'The page reported an upload error. Check the existing file before retrying.'};
++    if (rejectedFile(target.el.files?.[0])) return {status:'failed',message:'The page reported an upload error. Check the existing file before retrying.'};
+     if (target.el.files?.length || target.el.value || attachedText(target.wrapper)) return {status:'already-attached',message:'An existing attachment was preserved.'};
+@@ -915,2 +933,3 @@
+       target.el.files = transfer.files;
++      const selectedFile = target.el.files?.[0];
+       const interrupted = () => ({status:'prepared',filename,message:'File selected before the page or active tab changed. Its acceptance could not be verified. Inspect the current page.'});
+@@ -925,3 +944,3 @@
+         if (workdayPage() && [...(scope?.querySelectorAll('[data-automation-id="file-upload-failed"]') || [])].some(visible)) return {status:'failed',filename,message:'The form reported an upload error. Review the page.'};
+-        if (ashbyUploadError(filename)) return {status:'failed',filename,message:'The page reported that this résumé failed to upload. Retry the attachment manually.'};
++        if (rejectedFile(selectedFile) || (!selectedFile && ashbyUploadError(filename))) return {status:'failed',filename,message:'The page reported that this résumé failed to upload. Retry the attachment manually.'};
+         const alerts = [...(scope?.querySelectorAll("[role='alert'], .error, [class*='Error'], [class*='error']") || [])].filter(visible).map(el => el.textContent).join(' ');
+@@ -1259,3 +1278,3 @@
+       if (action==='inspect' || guard()) {
+-        report.required=inventory(warn, localScope).filter(item => item.required && !item.answered).map(({label,type})=>({label,type}));
++        report.required=inventory(warn, localScope).filter(item => item.required && (!item.answered || fileNeedsReview(item.el))).map(({label,type})=>({label,type}));
+         if (!localScope) report.required.unshift(...disabledCityGaps(root));
+--- a/sidepanel.js
++++ b/sidepanel.js
+@@ -657,3 +657,3 @@
+         } else if (!reviewUpload && !incomplete) {
+-          renderChecklistRow(checklist, '→', 'Left for you on page: No required gaps detected — review the page and submit when ready.');
++          renderChecklistRow(checklist, '→', 'Left for you on page: Review your answers and verify any attachments on the page.');
+         } else if (!reviewUpload) {
+@@ -773,3 +773,3 @@
+       if (results[0].status === 'accepted') return 'The page shows the résumé. Review it before submitting.';
+-      if (results[0].status === 'already-attached') return 'The existing attachment was kept.';
++      if (results[0].status === 'already-attached') return 'The existing attachment was kept. Verify it on the page.';
+     }
+--- a/manifest.json
++++ b/manifest.json
+@@ -3,3 +3,3 @@
+   "name": "JobPilot",
+-  "version": "0.15.4",
++  "version": "0.15.5",
+   "minimum_chrome_version": "116",

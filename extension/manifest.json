@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "JobPilot",
-  "version": "0.8.8",
+  "version": "0.8.9",
   "minimum_chrome_version": "116",
   "description": "Fill application details and attach the résumé you choose. You review and submit.",
   "action": {
