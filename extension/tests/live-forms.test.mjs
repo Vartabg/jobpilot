@@ -93,7 +93,7 @@ function dropdown(id, mode='normal') {
       const el=document.getElementById('${id}'), ctrl=el.parentElement, menu=document.getElementById('${id}-choices');
       const open=()=>{ el.setAttribute('aria-controls',menu.id); el.setAttribute('aria-expanded','true'); menu.hidden=false; };
       ctrl.onmousedown=open;
-      el.onkeydown=e=>{ if(e.key==='ArrowDown')open(); };
+      // The live React control ignores a synthetic ArrowDown.
       const mode='${mode}';
       const target=menu.lastElementChild;
       if(mode==='disabled') target.setAttribute('aria-disabled','true');
@@ -165,4 +165,43 @@ test('A duplicated native value cannot select a different country',async()=>{
     await run();
     assert.equal(await page.locator('select').inputValue(),'');
   });
+});
+
+test('Greenhouse continues after a city lookup disables itself, without treating a search as an answer',async()=>{
+  const city=`<div class="select-shell"><label for="candidate-location">Location (City)*</label>
+    <div class="select__control"><input role="combobox" id="candidate-location"
+      oninput="setTimeout(()=>this.disabled=true,25)"></div></div>`;
+  await fixture('greenhouse',form(city+dropdown('gender')+'<label>First Name<input id="first_name"></label>'),async(page,run)=>{
+    const result=await run('details',{city:'Example',first_name:'Alex',disclosure_preferences:{other_demographics:'decline'}});
+    assert.equal(await page.locator('#candidate-location').isDisabled(),true);
+    assert.equal(await page.locator('#first_name').inputValue(),'Alex');
+    assert.ok(!result.filled.some(f=>f.key==='location'));
+    assert.equal(result.filled.some(f=>f.key==='disclosure_preferences.other_demographics'),withPreferences);
+  });
+});
+
+test('Ashby upload error outside the form takes precedence over the optimistic filename',async()=>{
+  const body=application(file('upload'))+`<script>
+    document.addEventListener('change',event=>{
+      const name=event.target.files[0].name;
+      setTimeout(()=>{
+        const toast=document.createElement('div');
+        toast.className='_toast_mock _negative_mock';
+        toast.innerHTML='<h2>ERROR</h2><p></p>';
+        toast.querySelector('p').textContent=name+' failed to upload';
+        document.body.append(toast);
+      },350);
+    });
+  </script>`;
+  await fixture('ashby',body,async(page,run)=>{
+    assert.equal((await run('resume')).resume.status,'failed');
+    assert.equal((await run('resume')).resume.status,'failed');
+    assert.deepEqual(await files(page),[1]);
+  });
+});
+
+test('Hidden errors and errors for another file cannot reject a displayed Ashby résumé',async()=>{
+  await fixture('ashby', application(file('upload'))+
+    '<div role="alert" hidden>sample.pdf failed to upload</div><div class="_toast_mock"><p>other-sample.pdf failed to upload</p></div>',
+    async(page,run)=>assert.equal((await run('resume')).resume.status,'accepted'));
 });

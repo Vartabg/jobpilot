@@ -138,7 +138,6 @@
   const DENY = /\breferr|\breferred\b|pronoun|citizen|nationality|ethnic|race\b|racial|gender|sex\b|disabil|veteran|consent|agree|certif|signature|privacy|salary|compensation|desired pay|relocat|how.*hear|years.*experience|how many years|why\b|describe|explain|tell (us|me)|cover letter|reason for leaving|emergency|spouse|recruiter|employee (id|number|name)|sponsorship.*type|type.*sponsorship|not authorized/;
   function historyContext(el, profile) {
     const root = owner(el);
-    const groups = [...root.querySelectorAll('fieldset, [data-jobpilot-section]')].filter(group=>owner(group)===root && applicantControl(group));
     const classify = group => {
       const title = norm(group.getAttribute('data-jobpilot-section') || group.querySelector(':scope > legend, :scope > h2, :scope > h3')?.textContent);
       return /^(work experience|employment history|work history|professional experience)(\s+\d+)?$/.test(title) ? 'work_history' : /^(education|education history)(\s+\d+)?$/.test(title) ? 'education' : null;
@@ -146,6 +145,7 @@
     const group = el.closest('fieldset, [data-jobpilot-section]');
     const type = group && classify(group);
     if (!type) return null;
+    const groups = [...root.querySelectorAll('fieldset, [data-jobpilot-section]')].filter(group=>owner(group)===root && applicantControl(group));
     const explicitNumber = norm(group.getAttribute('data-jobpilot-section') || group.querySelector(':scope > legend, :scope > h2, :scope > h3')?.textContent).match(/\s(\d+)$/);
     const index = explicitNumber ? Number(explicitNumber[1]) - 1 : groups.filter(g => classify(g) === type).indexOf(group);
     return {type,index,row:profile[type]?.[index]};
@@ -280,12 +280,11 @@
     const dial = phoneCountry(el,rule);
     const before = input?.value || '';
     input?.focus();
-    if (dial) {
-      // Open the offered list without filtering by an alias or typing an answer.
-      if (el.getAttribute('aria-expanded') !== 'true')
-        input.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',code:'ArrowDown',bubbles:true,cancelable:true}));
-    } else {
+    // Greenhouse opens its list on the control's mouse event. It can ignore
+    // a synthetic ArrowDown. Leave an already expanded list open.
+    if (!greenhouseSelect(el) || el.getAttribute('aria-expanded') !== 'true') {
       ctrl.dispatchEvent(new MouseEvent('mousedown',{bubbles:true,button:0}));
+      if (!current()) return 'preserved';
       ctrl.dispatchEvent(new MouseEvent('mouseup',{bubbles:true,button:0}));
     }
     if (!current() || (input && (owner(input)!==owner(el) || input.value!==before))) return 'preserved';
@@ -336,9 +335,21 @@
     const matches = inventory(root).filter(item=>item.type==='file').map(item=>item.el).filter(el => identifiers(el).some(id => /\b(resume|cv|curriculum vitae)\b/.test(id)) && !identifiers(el).some(id => /cover letter/.test(id)));
     return matches.length === 1 ? {el:matches[0],wrapper:wrapper(matches[0])} : null;
   }
+  function ashbyUploadError(filename) {
+    // Ashby displays the filename immediately, then reports a failed request
+    // outside the form. Only count a visible error for this exact file.
+    if (location.hostname !== 'jobs.ashbyhq.com') return false;
+    const notices = document.querySelectorAll('[role="alert"], [role="alertdialog"], [class*="_toast_"]');
+    return [...notices].some(notice => visible(notice) && [notice,...notice.querySelectorAll('p')].some(node => {
+      const message = node.textContent.trim();
+      return message.startsWith(filename) && /^\s+failed to upload\b/i.test(message.slice(filename.length));
+    }));
+  }
   async function attachResume(resume, root) {
     const target = resumeTarget(root);
     if (!target) return {status:'no-target',message:'No unique résumé upload field found. Attach the file manually.'};
+    const already = target.el.files?.[0]?.name;
+    if (already && ashbyUploadError(already)) return {status:'failed',message:'The page reported an upload error. Check the existing file before retrying.'};
     if (target.el.files?.length || target.el.value || attachedText(target.wrapper)) return {status:'already-attached',message:'An existing attachment was preserved.'};
     if (!resume?.dataUrl || !resume?.metadata?.name) return {status:'failed',message:'Choose a résumé with a local file first.'};
     const filename = resume.metadata.name;
@@ -353,8 +364,10 @@
       for (let attempt=0; attempt<16; attempt++) {
         await pause(150);
         const scope = target.wrapper?.isConnected ? target.wrapper : resumeTarget(root)?.wrapper, text = scope?.innerText || '';
+        if (ashbyUploadError(filename)) return {status:'failed',filename,message:'The page reported that this résumé failed to upload. Retry the attachment manually.'};
         const alerts = [...(scope?.querySelectorAll("[role='alert'], .error, [class*='Error'], [class*='error']") || [])].filter(visible).map(el => el.textContent).join(' ');
         if (/failed|invalid|too large|unsupported|not (allowed|accepted)|error|unable/i.test(alerts)) return {status:'failed',filename,message:'The form reported an upload error. Review the page.'};
+        if (location.hostname === 'jobs.ashbyhq.com' && attempt < 15) continue;
         if (text.includes(filename) && !/uploading|processing|please wait/i.test(text)) return {status:'accepted',filename,message:'The form displays this résumé attachment. Review it before submitting.'};
       }
       return {status:'prepared',filename,message:'File selected; the form has not confirmed acceptance. Check the attachment on the page.'};
